@@ -17,6 +17,10 @@ class QuotaExceeded(Exception):
     pass
 
 
+class ServiceError(Exception):
+    expected = False
+
+
 def _isTimeout(error):
     if isinstance(error, URLError) and not isinstance(error, HTTPError):
         error = error.reason
@@ -29,7 +33,17 @@ def isTransientError(error):
     return _isTimeout(error)
 
 
+def isUnreachableError(error):
+    if isinstance(error, QuotaExceeded):
+        return True
+    if isinstance(error, HTTPError):
+        return error.code == TOO_MANY_REQUESTS or error.code >= 500
+    return isinstance(error, URLError) or _isTimeout(error)
+
+
 def errorMessage(error):
+    if isinstance(error, ServiceError):
+        return str(error)
     if isinstance(error, QuotaExceeded) or (
         isinstance(error, HTTPError) and error.code == TOO_MANY_REQUESTS
     ):

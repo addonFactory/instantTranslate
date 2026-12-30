@@ -6,6 +6,7 @@ This version needs NVDA 2025.1 or later. Its settings are stored under new names
 
 ### New features ###
 
+* Local translation with tinytranslate: 82 languages translated on the computer, downloaded when first needed or from the "Local languages..." dialog, with quality, threads and form of address settings. An option uses it when the online service cannot be reached.
 * Yandex Translate and MyMemory services.
 * G translates the navigator object, W and Shift+W the line and word at the review cursor, and E shows the last translation in a window. Every command can get its own gesture.
 * The language lists show the languages the selected service supports, the recently used ones first.

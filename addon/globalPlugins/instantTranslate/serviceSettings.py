@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 CHECKBOX = "checkbox"
 TEXT = "text"
+CHOICE = "choice"
 
 
 @dataclass(frozen=True)
@@ -18,16 +19,13 @@ class ServiceOption:
     label: str
     default: bool | str
     validate: Callable[[str], str | None] | None = None
+    choices: tuple[tuple[str, str], ...] = ()
 
 
 def optionSpec(option):
     if option.kind == CHECKBOX:
         return f"boolean(default={str(option.default).lower()})"
-    if option.kind == TEXT:
-        if '"' in option.default:
-            raise ValueError(f"{option.key}: a default text cannot hold a quote")
-        return f'string(default="{option.default}")'
-    raise ValueError(f"{option.key}: unknown option kind {option.kind!r}")
+    return f'string(default="{option.default}")'
 
 
 def serviceSpecs(providers):

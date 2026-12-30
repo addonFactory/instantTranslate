@@ -9,8 +9,9 @@ from itertools import chain
 import controlTypes
 from speechViewer import SPEECH_ITEM_SEPARATOR
 
-from .output import speechSequence
 from .languageMapping import isSameLanguage
+from .output import onMainThread, speechSequence
+from .translationManager import TranslationResult
 
 
 def nvdaControlWords():
@@ -35,35 +36,21 @@ def isUntranslatable(item, controlWords):
     )
 
 
-def replaceTranslated(sequence, isTranslated, replacement):
-    result = []
-    replaced = False
-    for item in sequence:
-        if isinstance(item, str) and isTranslated(item):
-            if not replaced:
-                result.extend(replacement)
-                replaced = True
-            continue
-        result.append(item)
-    return result
-
-
 class SpeechTranslator:
     def __init__(
         self,
         speak,
         translations,
-        makeRequest,
+        plan,
         onTranslated,
-        dispatch,
-        controlWords=frozenset(),
+        onFailed,
     ):
         self._speak = speak
         self._translations = translations
-        self._makeRequest = makeRequest
+        self._plan = plan
         self._onTranslated = onTranslated
-        self._dispatch = dispatch
-        self._controlWords = controlWords
+        self._controlWords = nvdaControlWords()
+        self._onFailed = onFailed
         self.enabled = False
         self.lastSpokenText = ""
         self._generation = 0
@@ -103,41 +90,95 @@ class SpeechTranslator:
 
     def _translate(self, sequence, text, args, kwargs):
         self.cancel()
-        request = self._makeRequest(text)
-        if request is None:
+        units = self._plan(text)
+        if all(request is None for _text, request in units):
             self._speak(sequence, *args, **kwargs)
             return
+        first = next(
+            index
+            for index, item in enumerate(sequence)
+            if isinstance(item, str) and self._isTranslated(item)
+        )
+        prefix = list(sequence[:first])
+        suffix = [
+            item
+            for item in sequence[first:]
+            if not (isinstance(item, str) and self._isTranslated(item))
+        ]
+        remaining = list(units)
+        buffered = []
+        parts = []
+        last = None
         generation = self._generation
 
         def isCurrent():
             return generation == self._generation
 
-        def succeeded(result):
-            if not isCurrent():
-                return
+        def flush():
+            nonlocal prefix
+            if buffered:
+                self._speak(prefix + buffered, *args, **kwargs)
+                prefix = []
+                buffered.clear()
+
+        def finish():
             self._pending = None
-            if isSameLanguage(result.detectedLanguage, result.langTo):
-                self._speak(sequence, *args, **kwargs)
-                return
-            replacement = speechSequence(result.translation, result.langTo)
-            self._speak(
-                replaceTranslated(sequence, self._isTranslated, replacement),
-                *args,
-                **kwargs,
+            buffered.extend(suffix)
+            flush()
+            if last is not None:
+                self._onTranslated(
+                    TranslationResult(
+                        "".join(parts), last.langTo, last.detectedLanguage
+                    )
+                )
+
+        def advance():
+            while remaining:
+                unitText, request = remaining.pop(0)
+                if request is not None:
+                    start(unitText, request)
+                    return
+                buffered.append(unitText)
+                parts.append(unitText)
+            finish()
+
+        def start(unitText, request):
+            def succeeded(result):
+                nonlocal last
+                if not isCurrent():
+                    return
+                if isSameLanguage(result.detectedLanguage, result.langTo):
+                    if len(units) == 1:
+                        self._pending = None
+                        self._speak(sequence, *args, **kwargs)
+                        return
+                    buffered.append(unitText)
+                    parts.append(unitText)
+                else:
+                    buffered.extend(speechSequence(result.translation, result.langTo))
+                    parts.append(result.translation)
+                    last = result
+                advance()
+
+            def failed(translator):
+                if not isCurrent():
+                    return
+                self._pending = None
+                buffered.extend(
+                    [unitText] + [text for text, _request in remaining] + suffix
+                )
+                remaining.clear()
+                flush()
+                self._onFailed(translator)
+
+            translator = self._translations.translate(
+                request,
+                onMainThread(succeeded),
+                onMainThread(failed),
+                beep=False,
             )
-            self._onTranslated(result)
+            if translator is not None and isCurrent():
+                self._pending = translator
+                flush()
 
-        def failed(translator):
-            if not isCurrent():
-                return
-            self._pending = None
-            self._speak(sequence, *args, **kwargs)
-
-        translator = self._translations.translate(
-            request,
-            self._dispatch(succeeded),
-            self._dispatch(failed),
-            beep=False,
-        )
-        if isCurrent():
-            self._pending = translator
+        advance()

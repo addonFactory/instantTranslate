@@ -31,10 +31,11 @@ from .addonConfig import (
     confspec,
     migrateProfiles,
 )
-from .settingsPanel import InstantTranslateSettingsPanel
+from .settingsPanel import InstantTranslateSettingsPanel, settingsSaved
 from .languagePairs import MAX_PAIRS, PAIR_KEYS, parsePairs
 from .languageNames import AUTO, getLanguageName
 from .languageMapping import SOURCE, TARGET, providerCode, unsupportedLanguages
+from .localTranslation import LocalTranslation
 from .layer import finally_, getLayerHelp, layerGestures, layerScript
 from .output import (
     Translation,
@@ -45,13 +46,14 @@ from .output import (
     translationHtml,
 )
 from .recentLanguages import remember
-from .speechTranslator import SpeechTranslator, nvdaControlWords
+from .speechTranslator import SpeechTranslator
 from .textSources import objectText, selectedText, textAtCaret, unitText
-from .providers import PROVIDERS, getProvider, nextProvider
+from .providers import PROVIDERS, closeSessions, getProvider, nextProvider
 from .serviceSettings import requestOptions, serviceSpecs
-from .translationErrors import errorMessage
+from .translationErrors import errorMessage, isUnreachableError
 from .translationManager import TranslationManager, TranslationRequest
 from .translators.google import languageCache
+from .translators.local import MissingPacks, TinyTranslate
 
 _addonSummary = addonHandler.getCodeAddon().manifest["summary"]
 IDENTIFY_SAMPLE_LENGTH = 500
@@ -99,6 +101,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     announceDetectedLanguage = ConfigOption()
     recentSourceLanguages = ConfigOption()
     recentTargetLanguages = ConfigOption()
+    offlineFallback = ConfigOption()
+    addonConf = property(lambda self: config.conf[SECTION])
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -108,11 +112,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         config.conf.spec[SECTION] = {**confspec, **serviceSpecs(PROVIDERS.values())}
         migrateProfiles(config.conf.profiles)
         config.post_configProfileSwitch.register(self.onConfigProfileSwitch)
-        self.addonConf = config.conf[SECTION]
+        config.post_configReset.register(self.onConfigProfileSwitch)
         self.toggling = False
         self.lastTranslation = None
         self.translations = TranslationManager()
-        InstantTranslateSettingsPanel.addonConf = self.addonConf
+        self.local = LocalTranslation(self.message, lambda: self.progressBeeps)
         gui.settingsDialogs.NVDASettingsDialog.categoryClasses.append(
             InstantTranslateSettingsPanel
         )
@@ -120,22 +124,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.speechTranslator = SpeechTranslator(
             self._speak,
             self.translations,
-            lambda text: self.makeRequest(
-                text, self.sourceLanguage, self.targetLanguage
-            ),
+            self.planSpeech,
             lambda result: self.copyResult(result.translation),
-            onMainThread,
-            nvdaControlWords(),
+            self.speechTranslationFailed,
         )
         speech.speak = self.speechTranslator.speak
         speechCanceled.register(self.speechTranslator.cancel)
+        settingsSaved.register(self.prepareProvider)
         languageCache.get()
-        self.refreshProviderLanguages()
+        self.prepareProvider()
 
-    def refreshProviderLanguages(self):
-        cache = getProvider(self.provider).languageCache
-        if cache is not None:
-            cache.get()
+    def prepareProvider(self):
+        getProvider(self.provider).languageCache.get()
+        if self.provider == TinyTranslate.providerId:
+            self.local.preload(self.sourceLanguage, self.targetLanguage)
+        else:
+            self.local.unload()
 
     def message(self, text):
         with self.speechTranslator.paused():
@@ -179,12 +183,17 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if not globalVars.appArgs.secure:
             self.translations.stopAll()
             config.post_configProfileSwitch.unregister(self.onConfigProfileSwitch)
+            config.post_configReset.unregister(self.onConfigProfileSwitch)
             gui.settingsDialogs.NVDASettingsDialog.categoryClasses.remove(
                 InstantTranslateSettingsPanel
             )
             speech.speak = self._speak
             speechCanceled.unregister(self.speechTranslator.cancel)
+            settingsSaved.unregister(self.prepareProvider)
             self.speechTranslator.cancel()
+            self.local.cancelDownload()
+            self.local.unload()
+            closeSessions()
         super().terminate()
 
     @layerScript(
@@ -265,54 +274,125 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def translateReview(self, unit):
         self.translateOrReport(unitText(api.getReviewPosition(), unit))
 
-    def swapLanguageFor(self, langFrom):
-        return self.swapLanguage if langFrom == AUTO and self.autoSwap else None
-
-    def makeRequest(self, text, langFrom, langTo, langSwap=None):
-        provider = getProvider(self.provider)
+    def makeRequest(
+        self, text, langFrom, langTo, langSwap=None, forSpeech=False, providerId=None
+    ):
+        providerId = providerId or self.provider
+        provider = getProvider(providerId)
         if unsupportedLanguages(provider, langFrom, langTo):
             return None
         if langSwap is not None and unsupportedLanguages(provider, AUTO, langSwap):
             langSwap = None
         if self.replaceUnderscores:
             text = text.replace("_", " ")
+        options = requestOptions(provider, self.addonConf)
+        if forSpeech:
+            options = tuple(
+                (key, provider.speechOptions.get(key, value)) for key, value in options
+            )
         return TranslationRequest(
-            self.provider,
+            providerId,
             text,
             providerCode(provider, langFrom, SOURCE),
             providerCode(provider, langTo, TARGET),
             None if langSwap is None else providerCode(provider, langSwap, TARGET),
-            requestOptions(provider, self.addonConf),
+            options + provider.contextOptions(self.addonConf),
         )
 
-    def translate(self, text):
+    def planSpeech(self, text):
+        units = getProvider(self.provider).speechUnits(
+            text, self.sourceLanguage, self.targetLanguage, self.addonConf
+        )
+        if units is None:
+            request = self.makeRequest(
+                text, self.sourceLanguage, self.targetLanguage, forSpeech=True
+            )
+            return [(text, request)]
+        return [
+            (
+                unit.text,
+                None
+                if unit.source is None
+                else self.makeRequest(
+                    unit.text, unit.source, self.targetLanguage, forSpeech=True
+                ),
+            )
+            for unit in units
+        ]
+
+    def translate(self, text, onlineError=None):
+        isLocalFallback = onlineError is not None
         request = self.makeRequest(
             text,
             self.sourceLanguage,
             self.targetLanguage,
-            self.swapLanguageFor(self.sourceLanguage),
+            self.swapLanguage
+            if self.sourceLanguage == AUTO and self.autoSwap
+            else None,
+            providerId=TinyTranslate.providerId if isLocalFallback else None,
         )
         if request is None:
-            self.announceUnsupported(self.sourceLanguage, self.targetLanguage)
+            if isLocalFallback:
+                self.reportError(onlineError)
+            else:
+                self.announceUnsupported()
             return
+
+        def failed(translator):
+            if isLocalFallback:
+                self.reportError(onlineError)
+            else:
+                self.translationFailed(translator, lambda: self.translate(text), text)
+
         translator = self.translations.translate(
             request,
             onMainThread(
-                lambda result: self.announceTranslation(Translation(text, result))
+                lambda result: self.announceTranslation(
+                    Translation(text, result),
+                    # Translators: said before a translation made locally because the online
+                    # service could not be reached.
+                    prefix=_("Local:") if isLocalFallback else None,
+                )
             ),
-            onMainThread(self.translationFailed),
+            onMainThread(failed),
             beep=self.progressBeeps,
         )
-        if translator is not None and self.announceStart:
+        if translator is not None and self.announceStart and not isLocalFallback:
             self.message(startMessage(translator))
 
-    def translationFailed(self, translator):
-        error = translator.error if translator is not None else None
+    def reportError(self, error):
         executeWithSpeakOnDemand(self.message, errorMessage(error))
 
-    def announceTranslation(self, translation):
+    def translationFailed(self, translator, retry=None, original=None):
+        error = getattr(translator, "error", None)
+        if isinstance(error, MissingPacks):
+            self.local.offerDownload(error, retry)
+        elif original is not None and self.canFallBack(error):
+            self.translate(original, error)
+        else:
+            self.reportError(error)
+
+    def canFallBack(self, error):
+        return (
+            self.offlineFallback
+            and self.provider != TinyTranslate.providerId
+            and isUnreachableError(error)
+            and self.local.isInstalled(self.sourceLanguage, self.targetLanguage)
+        )
+
+    def speechTranslationFailed(self, translator):
+        if (
+            isinstance(translator.error, MissingPacks)
+            and not self.local.offeredForSpeech
+        ):
+            self.local.offeredForSpeech = True
+            self.local.offerDownload(translator.error)
+
+    def announceTranslation(self, translation, prefix=None):
         self.lastTranslation = translation
         result = translation.result
+        if prefix is not None:
+            executeWithSpeakOnDemand(self.message, prefix)
         if self.outputMode in (OUTPUT_SPEECH, OUTPUT_BOTH):
             self.announceDetected(result)
             executeWithSpeakOnDemand(announce, result.translation, result.langTo)
@@ -421,7 +501,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     )
     def script_nextProvider(self, gesture):
         self.provider = nextProvider(self.provider)
-        self.refreshProviderLanguages()
+        self.prepareProvider()
         self.announceProvider()
 
     def announceProvider(self):
@@ -480,6 +560,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         text = self.getTextAtCaret()
         if not self.reportIfNoText(text):
             return
+        if self.provider == TinyTranslate.providerId:
+            self.local.identify(text[:IDENTIFY_SAMPLE_LENGTH])
+            return
         request = self.makeRequest(
             text[:IDENTIFY_SAMPLE_LENGTH], AUTO, self.targetLanguage
         )
@@ -521,8 +604,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def script_translationStatus(self, gesture):
         progress = self.translations.progress()
         if progress is None:
-            # Translators: message presented when the user asks about a translation, but none is running.
-            self.message(_("No translation in progress"))
+            self.message(
+                self.local.status()
+                # Translators: message presented when the user asks about a translation, but none is running.
+                or _("No translation in progress")
+            )
             return
         self.message(
             # Translators: message presented to announce how far the translation in progress has got.
@@ -544,10 +630,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         speakOnDemand=True,
     )
     def script_stopTranslation(self, gesture):
+        cancelledDownload = self.local.cancelDownload()
         if self.translations.stopAll():
             # Translators: message presented to announce that the translations in progress were cancelled.
             self.message(_("Translation stopped"))
-        else:
+        elif not cancelledDownload:
             # Translators: message presented when the user asks to stop translating, but nothing is running.
             self.message(_("No translation in progress"))
 
@@ -607,6 +694,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         enable = not self.speechTranslator.enabled
         self.speechTranslator.enabled = enable
         if enable:
+            self.local.offeredForSpeech = False
             # Translators: message presented to announce that automatic translation is enabled.
             self.message(_("Automatic translation enabled"))
         else:
