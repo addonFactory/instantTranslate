@@ -217,10 +217,10 @@ class LanguageCache:
 
 
 class StaticLanguages:
-    def __init__(self, source, target=None):
+    def __init__(self, codes):
         self._languages = {
-            "source": dict.fromkeys(source),
-            "target": dict.fromkeys(source if target is None else target),
+            "source": dict.fromkeys(codes),
+            "target": dict.fromkeys(codes),
         }
 
     def get(self, refresh=True):
@@ -236,6 +236,7 @@ class BaseTranslator(threading.Thread):
     measureChunk = staticmethod(len)
     legacyCodes = {"iw": "he", "jw": "jv"}
     settings = ()
+    speechOptions = {}
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -277,6 +278,22 @@ class BaseTranslator(threading.Thread):
         self.dictionary = ()
         self.error = None
         self._cancellation = httpClient.Cancellation()
+
+    @classmethod
+    def contextOptions(cls, addonConf):
+        return ()
+
+    @classmethod
+    def languageNote(cls, code):
+        return None
+
+    @classmethod
+    def speechUnits(cls, text, langFrom, langTo, addonConf):
+        return None
+
+    @classmethod
+    def addSettingsControls(cls, panel, parent, helper):
+        pass
 
     @property
     def totalChunks(self):
@@ -321,16 +338,23 @@ class BaseTranslator(threading.Thread):
             except Exception as error:
                 if self.shouldStop:
                     return
-                log.exception(
-                    f"Instant translate: {self.providerId} cannot translate a part of"
-                    f" {len(chunk)} characters"
-                )
+                self._logFailure(error, len(chunk))
                 self.error = error
                 return
             self.translation += translation
             self.completedChunks = index + 1
         if self.lineEnding != "\n":
             self.translation = self.translation.replace("\n", self.lineEnding)
+
+    def _logFailure(self, error, length):
+        message = (
+            f"Instant translate: {self.providerId} cannot translate a part of"
+            f" {length} characters"
+        )
+        if getattr(error, "expected", False):
+            log.info(f"{message}: {error}")
+        else:
+            log.exception(message)
 
     def _requestChunk(self, chunk, langTo):
         try:

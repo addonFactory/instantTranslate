@@ -40,6 +40,7 @@ confspec = {
     "announceDetectedLanguage": "boolean(default=false)",
     "recentSourceLanguages": "string_list(default=list())",
     "recentTargetLanguages": "string_list(default=list())",
+    "offlineFallback": "boolean(default=false)",
     "outputMode": f'option("{OUTPUT_SPEECH}", "{OUTPUT_WINDOW}", "{OUTPUT_BOTH}", default="{OUTPUT_SPEECH}")',
 }
 
