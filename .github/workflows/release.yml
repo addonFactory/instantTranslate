@@ -28,6 +28,9 @@ jobs:
     - name: Lint
       run: uv run ruff check addon
 
+    - name: Check formatting
+      run: uv run ruff format --check addon
+
     - name: Validate addon.toml
       run: uv run nvaddon check
 
