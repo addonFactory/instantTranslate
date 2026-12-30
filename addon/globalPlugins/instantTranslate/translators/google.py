@@ -6,7 +6,7 @@ import addonHandler
 import languageHandler
 
 from .. import httpClient
-from .base import BaseTranslator, LanguageCache, cachePath
+from .base import BaseTranslator, LanguageCache
 
 API_KEY = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA"
 CLIENT_NAME = "gtx"
@@ -14,7 +14,6 @@ TRANSLATE_URL = "https://translate-pa.googleapis.com/v1/translate"
 LANGUAGES_URL = "https://translate-pa.googleapis.com/v1/supportedLanguages"
 DATA_TYPES = ("TRANSLATION", "SENTENCE_SPLITS")
 HEADERS = {"Content-Type": "application/json+protobuf"}
-LANGUAGES_TTL = 86400
 LANGUAGES_FILE = "gt_langs.json"
 
 addonHandler.initTranslation()
@@ -73,11 +72,6 @@ def _asLanguageDict(languages):
     }
 
 
-languageCache = LanguageCache(
-    path=cachePath(LANGUAGES_FILE),
-    ttl=LANGUAGES_TTL,
-    fetch=fetchLanguages,
-    getContext=displayLanguage,
+languageCache = Google.languageCache = LanguageCache(
+    LANGUAGES_FILE, fetchLanguages, displayLanguage
 )
-
-Google.languageCache = languageCache

@@ -10,6 +10,7 @@ import threading
 from time import time
 from urllib.parse import urlencode
 
+import globalVars
 from logHandler import log
 
 from ..httpClient import DEFAULT_TIMEOUT, Session
@@ -28,8 +29,16 @@ LINE_RUN_PATTERN = re.compile(r"(\n+)")
 SPLIT_PATTERN = re.compile("|".join((ARABIC_BREAKS, CHINESE_BREAKS, LATIN_BREAKS)))
 
 
-def cachePath(fileName):
+USER_DATA_DIR = "instantTranslate"
+LANGUAGES_TTL = 86400
+
+
+def bundledPath(fileName):
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), fileName)
+
+
+def userDataPath(fileName):
+    return os.path.join(globalVars.appArgs.configPath, USER_DATA_DIR, fileName)
 
 
 def encodedLength(text):
@@ -86,33 +95,35 @@ def splitEdges(text):
 
 
 class LanguageCache:
-    def __init__(self, path, ttl, fetch, getContext=None):
-        self.path = path
+    def __init__(self, fileName, fetch, getContext, ttl=LANGUAGES_TTL):
+        self.path = userDataPath(fileName)
         self.ttl = ttl
         self.fetch = fetch
-        self.getContext = getContext or (lambda: "")
+        self.getContext = getContext
         self._lock = threading.RLock()
         self._refreshing = False
         self._languages = None
         self._timestamp = 0
         self._context = None
-        self._load()
+        if not self._loadFrom(self.path):
+            self._loadFrom(bundledPath(fileName))
 
-    def _load(self):
+    def _loadFrom(self, path):
         try:
-            with open(self.path, "r", encoding="utf-8") as cacheFile:
+            with open(path, "r", encoding="utf-8") as cacheFile:
                 cached = json.load(cacheFile)
         except FileNotFoundError:
-            return
+            return False
         except Exception:
             log.warning(
-                "Instant translate: unreadable language cache %s" % self.path,
+                "Instant translate: unreadable language cache %s" % path,
                 exc_info=True,
             )
-            return
+            return False
         self._languages = cached.get("languages")
         self._timestamp = cached.get("timestamp", 0)
         self._context = cached.get("context")
+        return True
 
     def _save(self):
         cached = {
@@ -121,6 +132,7 @@ class LanguageCache:
             "languages": self._languages,
         }
         try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(self.path, "w", encoding="utf-8") as cacheFile:
                 json.dump(
                     cached, cacheFile, ensure_ascii=False, indent="\t", sort_keys=True
@@ -229,7 +241,7 @@ class BaseTranslator(threading.Thread):
         self.completedChunks = 0
         self.translation = ""
         self.detectedLanguage = ""
-        self.error = False
+        self.error = None
         self._stopEvent = threading.Event()
         self.session = Session(headers=self.headers, timeout=self.timeout)
 
@@ -282,14 +294,14 @@ class BaseTranslator(threading.Thread):
                     translation, detected = self.translateChunk(stripped, self.langTo)
                 isFirst = False
                 translation = leading + translation + trailing
-            except Exception:
+            except Exception as error:
                 if self.shouldStop:
                     return
                 log.exception(
                     "Instant translate: %s cannot translate %r"
                     % (self.providerId, chunk)
                 )
-                self.error = True
+                self.error = error
                 return
             self.translation += translation
             self.completedChunks = index + 1
@@ -299,7 +311,7 @@ class BaseTranslator(threading.Thread):
 
     def _reportOutcome(self):
         if not self.shouldStop:
-            self._report(self.onError if self.error else self.onSuccess)
+            self._report(self.onError if self.error is not None else self.onSuccess)
         self._report(self.onFinished)
 
     def _report(self, callback):

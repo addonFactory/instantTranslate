@@ -6,12 +6,14 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
+from collections import namedtuple
+from html import escape
+
 import threading
 
+import addonHandler
 import braille
-import config
 import core
-import ui
 
 from speech import speak
 
@@ -24,6 +26,12 @@ try:
     from speech.commands import LangChangeCommand
 except ImportError:
     from speech import LangChangeCommand
+
+from .languageNames import getLanguageName
+
+addonHandler.initTranslation()
+
+Translation = namedtuple("Translation", ("original", "result"))
 
 
 def _isSpeechOnDemandAvailable():
@@ -56,19 +64,42 @@ def executeWithSpeakOnDemand(function, *args, **kwargs):
         speech.setSpeechMode(speech.SpeechMode.onDemand)
 
 
-def isLanguageSwitchingEnabled():
-    return config.conf["speech"]["autoLanguageSwitching"]
-
-
 def speechSequence(text, language):
-    if isLanguageSwitchingEnabled():
-        return [LangChangeCommand(language), text]
-    return [text]
+    return [LangChangeCommand(language), text, LangChangeCommand(None)]
 
 
 def announce(text, language):
-    if not isLanguageSwitchingEnabled():
-        ui.message(text)
-        return
     speak(speechSequence(text, language))
     braille.handler.message(text)
+
+
+def _htmlSection(heading, text, language):
+    paragraphs = "".join(
+        "<p>%s</p>" % escape(line) for line in text.split("\n") if line.strip()
+    )
+    return '<h2>%s</h2><div lang="%s">%s</div>' % (
+        escape(heading),
+        escape(language),
+        paragraphs,
+    )
+
+
+def translationHtml(translation):
+    result = translation.result
+    return _htmlSection(
+        # Translators: heading of the translated text in the translation window.
+        # {language} is the name of the language translated into.
+        _("Translation into {language}").format(
+            language=getLanguageName(result.langTo)
+        ),
+        result.translation,
+        result.langTo,
+    ) + _htmlSection(
+        # Translators: heading of the original text in the translation window.
+        # {language} is the name of the language of the original text.
+        _("Original in {language}").format(
+            language=getLanguageName(result.detectedLanguage)
+        ),
+        translation.original,
+        result.detectedLanguage,
+    )

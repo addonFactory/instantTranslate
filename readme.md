@@ -10,9 +10,12 @@ This is done using the Google Translate or the DeepL service, whichever you sele
 ## Configuring languages ##
 To configure source, target and in case swap language, go to: NVDA Menu >> Preferences >> Instant Translate Settings.
 
-There are two comboboxes labeled "Source language" and "Target language", and a checkbox to decide if it must copy the translation to clipboard.
+The settings are arranged in groups:
 
-In addition, if you selected auto option (the first choice) from "Source language" combobox, there are also a combobox labeled "Language for swapping" and a checkbox about the auto-swap.
+* Service and languages: the "Translation service", "Source language" and "Target language" comboboxes.
+* Swapping: shown only when the source language is set to the auto option (the first choice); it holds the "Language for swapping" combobox and the auto-swap checkbox.
+* Text and results: "Present translations", which speaks translations, shows them in a window with their original text, or both; "Replace underscores with spaces", which may give better translations of identifiers; and "Copy translation result to clipboard". Automatic translation of speech is always spoken.
+* Feedback: what is announced while a translation runs, described below, and "Announce the detected language when the source language is automatic", which says the language recognized in the text before its translation.
 
 The "Translation service" combobox selects the service that performs the translations, currently Google Translate or DeepL. The N command of the layer switches to the next one without opening the settings. Note that DeepL does not publish the list of languages it supports, so the built-in list is offered for it; asking it for a language it does not handle returns the text untranslated rather than an error.
 
@@ -35,23 +38,28 @@ Anyway, this is a temporary configuration; if this option has no effect (it's ex
 At least, in the speech settings parameters dialog (NVDA Menu >> Preferences >> Speech), you may want to check the "Automatic language switching (when supported)" option. This way, if you are using a multi-lingual synthesizer, the translation will be announced using the target language voice of the synthesizer.
 
 ## Using ##
-You can use this add-on in four ways:
+You can use this add-on in these ways:
 
-1. Select some text using selection commands (shift with arrow keys, for example) and press associated key to translate. translation result will be read with synthesizer which you are using.
+1. Select some text using selection commands (shift with arrow keys, for example) and press associated key to translate. translation result will be read with synthesizer which you are using. When nothing is selected, the line at the caret is translated, or else the focused control.
 2. You can also translate text from the Clipboard.
 3. Press the dedicated shortcut key to translate the last spoken text.
-4. Enable automatic translation to translate every speech output of NVDA
+4. Enable automatic translation to translate every speech output of NVDA. Speech is not delayed while waiting: the translation is spoken when it arrives, and newer speech replaces a translation still awaited.
+5. Translate the navigator object, or the line or word at the review cursor.
 
 ## Shortcuts ##
 All following commands must be pressed after modifier key "NVDA+Shift+t":
 
-* T: Translates the selected text,
+* T: Translates the selected text, or the current line when nothing is selected,
 * Shift+t: Translates the clipboard text,
+* G: Translates the navigator object,
+* W: Translates the line at the review cursor,
+* Shift+w: Translates the word at the review cursor,
 * S: Swaps the source and target languages,
 * 1 to 0: Switches to one of the configured language pairs,
 * A: Announces the current source and target languages,
 * C: Copies the last translation to the clipboard,
-* I: Identifies the language of the selected text,
+* E: Shows the last translation and its original text in a window,
+* I: Identifies the language of the selected text, or of the current line,
 * L: Translates the last spoken text,
 * V: Toggles automatic translation of speech output,
 * X: Stops the translations in progress,
@@ -60,6 +68,8 @@ All following commands must be pressed after modifier key "NVDA+Shift+t":
 * O: Opens the Instant Translate settings dialog,
 * N: Switches to the next translation service,
 * H: Announces all available layer commands.
+
+Every command can also be assigned a gesture of its own, in the Instant Translate category of the NVDA Input gestures dialog. The command translating the line at the review cursor then translates the word when pressed 2 times.
 
 ## Changes for 5.1.0 ##
 * Added DeepL as a translation service. The service can be chosen from settings.

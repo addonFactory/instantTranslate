@@ -88,15 +88,6 @@ class TranslationManager:
         self._start(translator, beep)
         return translator
 
-    def translateAndWait(self, request, beep=True):
-        results = []
-        translator = self.translate(
-            request, results.append, lambda translator: None, beep=beep
-        )
-        if translator is not None:
-            translator.join()
-        return results[0] if results else None
-
     def _cached(self, request):
         with self._lock:
             if request in self._cache:
