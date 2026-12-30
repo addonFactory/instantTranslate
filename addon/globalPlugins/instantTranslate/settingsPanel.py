@@ -6,21 +6,26 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-import wx
+import addonHandler
 import gui
 import gui.guiHelper
+import wx
 from gui.settingsDialogs import SettingsPanel
-from .languageNames import g, getLanguages
+
+from .addonConfig import OUTPUT_BOTH, OUTPUT_SPEECH, OUTPUT_WINDOW
+from .languageChoice import LanguageChoice
 from .languagePairs import MAX_PAIRS, LanguagePair, formatPairs, parsePairs, slotLabel
+from .languageNames import AUTO, getLanguages
 from .providers import PROVIDERS, getProvider
-import addonHandler
 
 addonHandler.initTranslation()
 
 
-def sourceChoices(sourceLangs):
-    auto = g("auto")
-    return [auto] + [name for name in sourceLangs if name != auto]
+def updatePanelLayout(panel):
+    panel.Layout()
+    sendLayoutUpdatedEvent = getattr(panel, "_sendLayoutUpdatedEvent", None)
+    if sendLayoutUpdatedEvent is not None:
+        sendLayoutUpdatedEvent()
 
 
 def providerLanguages(providerId):
@@ -28,15 +33,84 @@ def providerLanguages(providerId):
     return getLanguages("source", cache), getLanguages("target", cache)
 
 
-def chosenCode(choice, languages, default):
-    return languages.get(choice.GetStringSelection(), default)
+def addLanguageChoice(helper, label, languages, code):
+    choice = LanguageChoice(
+        helper.addLabeledControl(label, wx.Choice, choices=[]), languages
+    )
+    choice.select(code)
+    return choice
 
 
-def getName(languages, code):
-    for name, languageCode in languages.items():
-        if languageCode == code:
-            return name
-    return g("en")
+def addGroup(parent, helper, label):
+    groupSizer = wx.StaticBoxSizer(wx.VERTICAL, parent, label=label)
+    helper.addItem(groupSizer, flag=wx.EXPAND)
+    return groupSizer, gui.guiHelper.BoxSizerHelper(
+        groupSizer.GetStaticBox(), sizer=groupSizer
+    )
+
+
+LANGUAGES_GROUP = "languages"
+SWAP_GROUP = "swap"
+TEXT_GROUP = "text"
+FEEDBACK_GROUP = "feedback"
+GROUP_LABELS = {
+    # Translators: A group of settings in addon settings dialog.
+    LANGUAGES_GROUP: _("Service and languages"),
+    # Translators: A group of settings in addon settings dialog, shown if source language is on auto.
+    SWAP_GROUP: _("Swapping"),
+    # Translators: A group of settings in addon settings dialog.
+    TEXT_GROUP: _("Text and results"),
+    # Translators: A group of settings in addon settings dialog.
+    FEEDBACK_GROUP: _("Feedback"),
+}
+
+OUTPUT_MODES = (
+    # Translators: A choice of the "Present translations" setting.
+    (OUTPUT_SPEECH, _("Speak")),
+    # Translators: A choice of the "Present translations" setting.
+    (OUTPUT_WINDOW, _("Show in a window")),
+    # Translators: A choice of the "Present translations" setting.
+    (OUTPUT_BOTH, _("Speak and show in a window")),
+)
+
+CHECKBOXES = (
+    (
+        SWAP_GROUP,
+        "autoSwap",
+        # Translators: A setting in addon settings dialog, shown if source language is on auto.
+        _("Swap automatically when the text is in the target language (experimental)"),
+    ),
+    (
+        TEXT_GROUP,
+        "replaceUnderscores",
+        # Translators: A setting in addon settings dialog.
+        _("Replace underscores with spaces"),
+    ),
+    (
+        TEXT_GROUP,
+        "copyTranslation",
+        # Translators: A setting in addon settings dialog.
+        _("Copy translation result to clipboard"),
+    ),
+    (
+        FEEDBACK_GROUP,
+        "announceStart",
+        # Translators: A setting in addon settings dialog.
+        _("Announce when a translation starts"),
+    ),
+    (
+        FEEDBACK_GROUP,
+        "announceDetectedLanguage",
+        # Translators: A setting in addon settings dialog.
+        _("Announce the detected language when the source language is automatic"),
+    ),
+    (
+        FEEDBACK_GROUP,
+        "progressBeeps",
+        # Translators: A setting in addon settings dialog.
+        _("Beep while a translation is in progress"),
+    ),
+)
 
 
 class InstantTranslateSettingsPanel(SettingsPanel):
@@ -47,129 +121,80 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         helper = gui.guiHelper.BoxSizerHelper(self, sizer=sizer)
         self.provider = self.addonConf["provider"]
         self.sourceLangs, self.targetLangs = providerLanguages(self.provider)
-        self.languagePairs = parsePairs(self.addonConf["pairs"])
+        self.languagePairs = parsePairs(self.addonConf["languagePairs"])
+        groups = {
+            key: addGroup(self, helper, label) for key, label in GROUP_LABELS.items()
+        }
 
-        helpLabel = wx.StaticText(
-            self,
-            # Translators: Help message for a dialog.
-            label=_("Select translation source and target language:"),
-        )
-        sizer.Add(helpLabel)
-
-        self._providerChoice = helper.addLabeledControl(
+        languagesHelper = groups[LANGUAGES_GROUP][1]
+        self._providerChoice = languagesHelper.addLabeledControl(
             # Translators: A setting in addon settings dialog, selecting the translation service to use.
             _("Translation service:"),
             wx.Choice,
             choices=[provider.providerName for provider in PROVIDERS.values()],
         )
-        self._providerChoice.Select(
-            max(
-                0,
-                list(PROVIDERS).index(self.provider)
-                if self.provider in PROVIDERS
-                else 0,
-            )
+        self._providerChoice.SetSelection(
+            list(PROVIDERS).index(self.provider) if self.provider in PROVIDERS else 0
         )
         self._providerChoice.Bind(wx.EVT_CHOICE, self.onProviderSelect)
-
-        # Translators: A setting in addon settings dialog.
-        fromLabelText = _("Source language:")
-        # list of choices, in alphabetical order but with auto in first position
-        self._fromChoice = helper.addLabeledControl(
-            fromLabelText, wx.Choice, choices=sourceChoices(self.sourceLangs)
+        self.sourceChoice = addLanguageChoice(
+            languagesHelper,
+            # Translators: A setting in addon settings dialog.
+            _("Source language:"),
+            self.sourceLangs,
+            self.addonConf["sourceLanguage"],
+        )
+        self.sourceChoice.control.Bind(wx.EVT_CHOICE, self.onSourceSelect)
+        self.targetChoice = addLanguageChoice(
+            languagesHelper,
+            # Translators: A setting in addon settings dialog.
+            _("Target language:"),
+            self.targetLangs,
+            self.addonConf["targetLanguage"],
         )
 
-        # Translators: A setting in addon settings dialog.
-        intoLabelText = _("Target language:")
-        self._intoChoice = helper.addLabeledControl(
-            intoLabelText, wx.Choice, choices=list(self.targetLangs)
+        self.swapGroup = groups[SWAP_GROUP][0]
+        self.swapChoice = addLanguageChoice(
+            groups[SWAP_GROUP][1],
+            # Translators: A setting in addon settings dialog, shown if source language is on auto.
+            _("Language for swapping:"),
+            self.targetLangs,
+            self.addonConf["swapLanguage"],
         )
 
-        # Translators: A setting in addon settings dialog, shown if source language is on auto.
-        swapLabelText = _("Language for swapping:")
-        self._swapChoice = helper.addLabeledControl(
-            swapLabelText, wx.Choice, choices=list(self.targetLangs)
+        outputModes = [mode for mode, label in OUTPUT_MODES]
+        self.outputModeChoice = groups[TEXT_GROUP][1].addLabeledControl(
+            # Translators: A setting in addon settings dialog, choosing how translations are presented.
+            _("Present translations:"),
+            wx.Choice,
+            choices=[label for mode, label in OUTPUT_MODES],
         )
-        self._fromChoice.Bind(wx.EVT_CHOICE, self.onFromSelect)
+        outputMode = self.addonConf["outputMode"]
+        self.outputModeChoice.SetSelection(
+            outputModes.index(outputMode) if outputMode in outputModes else 0
+        )
 
-        self.autoSwapChk = helper.addItem(
-            wx.CheckBox(
-                self,
-                # Translators: A setting in addon settings dialog, shown if source language is on auto.
-                label=_(
-                    "Activate the auto-swap if recognized source is equal to the target (experimental)"
-                ),
+        self.checkboxes = {}
+        for group, key, label in CHECKBOXES:
+            groupSizer, groupHelper = groups[group]
+            checkbox = groupHelper.addItem(
+                wx.CheckBox(groupSizer.GetStaticBox(), label=label)
             )
-        )
-        self.autoSwapChk.SetValue(self.addonConf["autoswap"])
+            checkbox.SetValue(self.addonConf[key])
+            self.checkboxes[key] = checkbox
 
-        self.copyTranslationChk = helper.addItem(
-            wx.CheckBox(
-                self,
-                # Translators: A setting in addon settings dialog.
-                label=_("Copy translation result to clipboard"),
-            )
-        )
-        self.copyTranslationChk.SetValue(self.addonConf["copytranslatedtext"])
-
-        self.replaceUnderscores = helper.addItem(
-            wx.CheckBox(
-                self,
-                # Translators: A setting in addon settings dialog.
-                label=_(
-                    "Replace underscores with spaces (May provide better translation results depending on context)"
-                ),
-            )
-        )
-        self.replaceUnderscores.SetValue(self.addonConf["replaceUnderscores"])
-
-        self.progressBeepsChk = helper.addItem(
-            wx.CheckBox(
-                self,
-                # Translators: A setting in addon settings dialog.
-                label=_("Beep while a translation is in progress"),
-            )
-        )
-        self.progressBeepsChk.SetValue(self.addonConf["progressbeeps"])
-
-        self.announceStartChk = helper.addItem(
-            wx.CheckBox(
-                self,
-                # Translators: A setting in addon settings dialog.
-                label=_("Announce when a translation starts"),
-            )
-        )
-        self.announceStartChk.SetValue(self.addonConf["announcestart"])
-
+        buttons = gui.guiHelper.ButtonHelper(wx.HORIZONTAL)
         # Translators: A button in addon settings dialog, opening the language pairs dialog.
-        self.pairsBtn = helper.addItem(wx.Button(self, label=_("Language &pairs...")))
+        self.pairsBtn = buttons.addButton(self, label=_("Language &pairs..."))
         self.pairsBtn.Bind(wx.EVT_BUTTON, self.onLanguagePairs)
-
-        self.donateBtn = helper.addItem(
-            wx.Button(
-                self,
-                # Translators: A button in addon settings dialog, opening the donation dialog.
-                label=_("Support an author..."),
-            )
-        )
+        # Translators: A button in addon settings dialog, opening the donation dialog.
+        self.donateBtn = buttons.addButton(self, label=_("Support an author..."))
         self.donateBtn.Bind(wx.EVT_BUTTON, self.onDonate)
-
-        iLang_from = self._fromChoice.FindString(
-            getName(self.sourceLangs, self.addonConf["from"])
-        )
-        iLang_to = self._intoChoice.FindString(
-            getName(self.targetLangs, self.addonConf["into"])
-        )
-        iLang_swap = self._swapChoice.FindString(
-            getName(self.targetLangs, self.addonConf["swap"])
-        )
-        self._fromChoice.Select(iLang_from)
-        self._intoChoice.Select(iLang_to)
-        self._swapChoice.Select(iLang_swap)
+        helper.addItem(buttons)
         self.updateSwapControls()
 
     def postInit(self):
-        self._fromChoice.SetFocus()
+        self.sourceChoice.control.SetFocus()
 
     def onDonate(self, evt):
         from .donateDialog import requestDonations
@@ -189,48 +214,34 @@ class InstantTranslateSettingsPanel(SettingsPanel):
 
     def onProviderSelect(self, event):
         self.provider = list(PROVIDERS)[self._providerChoice.GetSelection()]
-        self.reloadLanguages()
-
-    def reloadLanguages(self):
-        chosen = [
-            chosenCode(self._fromChoice, self.sourceLangs, self.addonConf["from"]),
-            chosenCode(self._intoChoice, self.targetLangs, self.addonConf["into"]),
-            chosenCode(self._swapChoice, self.targetLangs, self.addonConf["swap"]),
-        ]
         self.sourceLangs, self.targetLangs = providerLanguages(self.provider)
-        self._fromChoice.Set(sourceChoices(self.sourceLangs))
-        self._intoChoice.Set(list(self.targetLangs))
-        self._swapChoice.Set(list(self.targetLangs))
-        for choice, languages, code in zip(
-            (self._fromChoice, self._intoChoice, self._swapChoice),
-            (self.sourceLangs, self.targetLangs, self.targetLangs),
-            chosen,
-        ):
-            choice.Select(max(0, choice.FindString(getName(languages, code))))
+        self.sourceChoice.setLanguages(self.sourceLangs)
+        self.targetChoice.setLanguages(self.targetLangs)
+        self.swapChoice.setLanguages(self.targetLangs)
+        self.updateSwapControls()
+
+    def onSourceSelect(self, event):
         self.updateSwapControls()
 
     def updateSwapControls(self):
-        isAuto = self._fromChoice.GetStringSelection() == g("auto")
-        self._swapChoice.Enable(isAuto)
-        self.autoSwapChk.Enable(isAuto)
-
-    def onFromSelect(self, event):
-        self.updateSwapControls()
+        isAuto = self.sourceChoice.code == AUTO
+        if self.swapGroup.GetStaticBox().IsShown() == isAuto:
+            return
+        self.swapGroup.GetStaticBox().Show(isAuto)
+        self.swapGroup.ShowItems(isAuto)
+        updatePanelLayout(self)
 
     def onSave(self):
-        self.addonConf["from"] = self.sourceLangs[self._fromChoice.GetStringSelection()]
-        self.addonConf["into"] = self.targetLangs[self._intoChoice.GetStringSelection()]
-        self.addonConf["swap"] = self.targetLangs[self._swapChoice.GetStringSelection()]
-        self.addonConf["copytranslatedtext"] = self.copyTranslationChk.GetValue()
-        self.addonConf["autoswap"] = self.autoSwapChk.GetValue()
-        self.addonConf["replaceUnderscores"] = self.replaceUnderscores.GetValue()
-        self.addonConf["progressbeeps"] = self.progressBeepsChk.GetValue()
-        self.addonConf["announcestart"] = self.announceStartChk.GetValue()
         self.addonConf["provider"] = self.provider
-        self.addonConf["pairs"] = formatPairs(self.languagePairs)
-
-    def getName(self, languages, code):
-        return getName(languages, code)
+        self.addonConf["sourceLanguage"] = self.sourceChoice.code
+        self.addonConf["targetLanguage"] = self.targetChoice.code
+        self.addonConf["swapLanguage"] = self.swapChoice.code
+        self.addonConf["outputMode"] = OUTPUT_MODES[
+            self.outputModeChoice.GetSelection()
+        ][0]
+        for key, checkbox in self.checkboxes.items():
+            self.addonConf[key] = checkbox.GetValue()
+        self.addonConf["languagePairs"] = formatPairs(self.languagePairs)
 
 
 class LanguagePairsDialog(wx.Dialog):
@@ -358,18 +369,22 @@ class LanguagePairDialog(wx.Dialog):
     def __init__(self, parent, sourceLangs, targetLangs, pair=None):
         # Translators: title of the dialog adding or editing one language pair.
         super().__init__(parent, title=_("Language pair"))
-        self.sourceLangs = sourceLangs
-        self.targetLangs = targetLangs
 
         mainSizer = wx.BoxSizer(wx.VERTICAL)
         helper = gui.guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
-        # Translators: A setting in addon settings dialog.
-        self._fromChoice = helper.addLabeledControl(
-            _("Source language:"), wx.Choice, choices=sourceChoices(sourceLangs)
+        self.sourceChoice = addLanguageChoice(
+            helper,
+            # Translators: A setting in addon settings dialog.
+            _("Source language:"),
+            sourceLangs,
+            pair.langFrom if pair else AUTO,
         )
-        # Translators: A setting in addon settings dialog.
-        self._intoChoice = helper.addLabeledControl(
-            _("Target language:"), wx.Choice, choices=list(targetLangs)
+        self.targetChoice = addLanguageChoice(
+            helper,
+            # Translators: A setting in addon settings dialog.
+            _("Target language:"),
+            targetLangs,
+            pair.langTo if pair else None,
         )
         helper.addDialogDismissButtons(self.CreateButtonSizer(wx.OK | wx.CANCEL))
         mainSizer.Add(
@@ -377,23 +392,9 @@ class LanguagePairDialog(wx.Dialog):
         )
         mainSizer.Fit(self)
         self.SetSizer(mainSizer)
-
-        self._fromChoice.Select(
-            max(0, self._fromChoice.FindString(getName(sourceLangs, pair.langFrom)))
-            if pair
-            else 0
-        )
-        self._intoChoice.Select(
-            max(0, self._intoChoice.FindString(getName(targetLangs, pair.langTo)))
-            if pair
-            else 0
-        )
         self.CentreOnScreen()
-        self._fromChoice.SetFocus()
+        self.sourceChoice.control.SetFocus()
 
     @property
     def pair(self):
-        return LanguagePair(
-            self.sourceLangs[self._fromChoice.GetStringSelection()],
-            self.targetLangs[self._intoChoice.GetStringSelection()],
-        )
+        return LanguagePair(self.sourceChoice.code, self.targetChoice.code)

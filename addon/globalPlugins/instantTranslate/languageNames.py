@@ -254,7 +254,8 @@ fallback_codes = [
     "zu",
 ]
 
-SOURCE_ONLY_CODES = frozenset(["auto"])
+AUTO = "auto"
+SOURCE_ONLY_CODES = frozenset([AUTO])
 TARGET_ONLY_CODES = frozenset(["zh-TW"])
 
 
@@ -266,7 +267,15 @@ def getLanguages(kind, cache=None):
     if not codes:
         excluded = TARGET_ONLY_CODES if kind == "source" else SOURCE_ONLY_CODES
         codes = {code: None for code in fallback_codes if code not in excluded}
-    return _byName(codes)
+    languages = _byName(codes)
+    if kind == "source":
+        return _withAutoFirst(languages)
+    return languages
+
+
+def _withAutoFirst(languages):
+    others = {name: code for name, code in languages.items() if code != AUTO}
+    return dict([(g(AUTO), AUTO)] + list(others.items()))
 
 
 def _byName(codes):
