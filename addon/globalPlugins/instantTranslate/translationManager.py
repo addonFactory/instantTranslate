@@ -26,6 +26,7 @@ class TranslationRequest:
     langFrom: str
     langTo: str
     langSwap: str | None = None
+    options: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class TranslationResult:
     translation: str
     langTo: str
     detectedLanguage: str
+    dictionary: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -95,7 +97,10 @@ class TranslationManager:
 
         def succeeded(translator):
             result = TranslationResult(
-                translator.translation, translator.langTo, translator.detectedLanguage
+                translator.translation,
+                translator.langTo,
+                translator.detectedLanguage,
+                translator.dictionary,
             )
             self._remember(request, result)
             onSuccess(result)
@@ -105,6 +110,7 @@ class TranslationManager:
             request.langTo,
             request.text,
             request.langSwap,
+            options=dict(request.options),
             onSuccess=succeeded,
             onError=onError,
             onFinished=self._finished,

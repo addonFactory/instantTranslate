@@ -66,22 +66,49 @@ def _htmlSection(heading, text, language):
     )
 
 
+def _termHtml(term, language, sourceLanguage):
+    word = f"{term.article} {term.word}" if term.article else term.word
+    html = f'<span lang="{escape(language)}">{escape(word)}</span>'
+    if term.meanings:
+        meanings = escape(", ".join(term.meanings))
+        html += f' <span lang="{escape(sourceLanguage)}">({meanings})</span>'
+    return f"<li>{html}</li>"
+
+
+def _dictionaryHtml(result):
+    if not result.dictionary:
+        return ""
+    # Translators: heading of the other translations of a single word, in the translation window.
+    parts = [f"<h2>{escape(_('Dictionary'))}</h2>"]
+    for entry in result.dictionary:
+        terms = "".join(
+            _termHtml(term, result.langTo, result.detectedLanguage)
+            for term in entry.terms
+        )
+        parts.append(f"<h3>{escape(entry.partOfSpeech)}</h3><ul>{terms}</ul>")
+    return "".join(parts)
+
+
 def translationHtml(translation):
     result = translation.result
-    return _htmlSection(
-        # Translators: heading of the translated text in the translation window.
-        # {language} is the name of the language translated into.
-        _("Translation into {language}").format(
-            language=getLanguageName(result.langTo)
-        ),
-        result.translation,
-        result.langTo,
-    ) + _htmlSection(
-        # Translators: heading of the original text in the translation window.
-        # {language} is the name of the language of the original text.
-        _("Original in {language}").format(
-            language=getLanguageName(result.detectedLanguage)
-        ),
-        translation.original,
-        result.detectedLanguage,
+    return (
+        _htmlSection(
+            # Translators: heading of the translated text in the translation window.
+            # {language} is the name of the language translated into.
+            _("Translation into {language}").format(
+                language=getLanguageName(result.langTo)
+            ),
+            result.translation,
+            result.langTo,
+        )
+        + _dictionaryHtml(result)
+        + _htmlSection(
+            # Translators: heading of the original text in the translation window.
+            # {language} is the name of the language of the original text.
+            _("Original in {language}").format(
+                language=getLanguageName(result.detectedLanguage)
+            ),
+            translation.original,
+            result.detectedLanguage,
+        )
     )

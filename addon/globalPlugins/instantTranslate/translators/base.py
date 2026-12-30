@@ -3,6 +3,7 @@
 # See the file COPYING for more details.
 
 from bisect import bisect_right
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 import globalVars
 from logHandler import log
 
-from ..httpClient import DEFAULT_TIMEOUT, Session
+from .. import httpClient
 from ..translationErrors import isTransientError
 
 # Each group has to be a class of possible breaking points for the writing script.
@@ -35,6 +36,19 @@ SPLIT_PATTERN = re.compile("|".join((ARABIC_BREAKS, CHINESE_BREAKS, LATIN_BREAKS
 
 USER_DATA_DIR = "instantTranslate"
 LANGUAGES_TTL = 86400
+
+
+@dataclass(frozen=True)
+class DictionaryTerm:
+    word: str
+    article: str
+    meanings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DictionaryEntry:
+    partOfSpeech: str
+    terms: tuple[DictionaryTerm, ...]
 
 
 def bundledPath(fileName):
@@ -202,15 +216,31 @@ class LanguageCache:
         ).start()
 
 
+class StaticLanguages:
+    def __init__(self, source, target=None):
+        self._languages = {
+            "source": dict.fromkeys(source),
+            "target": dict.fromkeys(source if target is None else target),
+        }
+
+    def get(self, refresh=True):
+        return self._languages
+
+
 class BaseTranslator(threading.Thread):
     providerId = "base"
     providerName = "base"
-    headers = {}
+    position = 100
     languageCache = None
     maxChunkSize = 12000
-    measureChunk = staticmethod(encodedLength)
+    measureChunk = staticmethod(len)
     legacyCodes = {"iw": "he", "jw": "jv"}
-    timeout = DEFAULT_TIMEOUT
+    settings = ()
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        cls.providerId = vars(cls).get("providerId", cls.__name__.lower())
+        cls.session = httpClient.Session()
 
     def __init__(
         self,
@@ -218,62 +248,51 @@ class BaseTranslator(threading.Thread):
         langTo,
         text,
         langSwap=None,
-        chunkSize=None,
         onSuccess=None,
         onError=None,
-        onProgress=None,
         onFinished=None,
+        options=None,
     ):
         super().__init__(name=f"InstantTranslate{type(self).__name__}", daemon=True)
-        if langFrom != "auto" and langSwap is not None:
-            raise ValueError(
-                f"langSwap={langSwap!r} is only meaningful with langFrom='auto', got langFrom={langFrom!r}"
-            )
         self.langFrom = langFrom
         self.langTo = langTo
         self.text, self.lineEnding = normalizeLineEndings(text)
         self.langSwap = langSwap
-        self.chunkSize = chunkSize or self.maxChunkSize
         self.onSuccess = onSuccess
         self.onError = onError
-        self.onProgress = onProgress
         self.onFinished = onFinished
+        self.options = {setting.key: setting.default for setting in self.settings}
+        self.options.update(options or {})
         self.chunks = []
         for part in splitLineRuns(self.text):
             if part.startswith("\n"):
                 self.chunks.append(part)
             else:
-                self.chunks.extend(splitChunks(part, self.chunkSize, self.measureChunk))
+                self.chunks.extend(
+                    splitChunks(part, self.maxChunkSize, self.measureChunk)
+                )
         self.completedChunks = 0
         self.translation = ""
         self.detectedLanguage = ""
+        self.dictionary = ()
         self.error = None
-        self._stopEvent = threading.Event()
-        self.session = Session(headers=self.headers, timeout=self.timeout)
+        self._cancellation = httpClient.Cancellation()
 
     @property
     def totalChunks(self):
         return len(self.chunks)
 
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        if "providerId" in cls.__dict__:
-            return
-        cls.providerId = cls.__name__.lower()
-
     def stop(self):
-        self._stopEvent.set()
-        try:
-            self.session.close()
-        except Exception:
-            log.debug(
-                f"Instant translate: cannot abort the request of {self.providerId}",
-                exc_info=True,
-            )
+        self._cancellation.set()
 
     @property
     def shouldStop(self):
-        return self._stopEvent.is_set()
+        return self._cancellation.is_set()
+
+    def fetchJson(self, url, *args, **kwargs):
+        return self.session.fetchJson(
+            url, *args, cancellation=self._cancellation, **kwargs
+        )
 
     def run(self):
         try:
@@ -290,7 +309,6 @@ class BaseTranslator(threading.Thread):
             if not stripped:
                 self.translation += chunk
                 self.completedChunks = index + 1
-                self._report(self.onProgress)
                 continue
             try:
                 translation, detected = self._requestChunk(stripped, self.langTo)
@@ -311,7 +329,6 @@ class BaseTranslator(threading.Thread):
                 return
             self.translation += translation
             self.completedChunks = index + 1
-            self._report(self.onProgress)
         if self.lineEnding != "\n":
             self.translation = self.translation.replace("\n", self.lineEnding)
 
@@ -324,7 +341,7 @@ class BaseTranslator(threading.Thread):
             log.debug(
                 f"Instant translate: {self.providerId} retries after {error!r}",
             )
-            if self._stopEvent.wait(RETRY_DELAY):
+            if self._cancellation.wait(RETRY_DELAY):
                 raise
         return self.translateChunk(chunk, langTo)
 

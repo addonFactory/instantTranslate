@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import addonHandler
 
-from .base import BaseTranslator
+from .base import BaseTranslator, StaticLanguages
 
 addonHandler.initTranslation()
 
@@ -34,12 +34,19 @@ APP_INFORMATION = {
 }
 
 
+LANGUAGES = (
+    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "he", "hu", "id", "it",
+    "ja", "ko", "lt", "lv", "nb", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "th", "tr",
+    "uk", "vi", "zh",
+)  # fmt: skip
+
+
 class Deepl(BaseTranslator):
     # Translators: the name of a translation service, presented when switching between services.
     providerName = _("DeepL")
-    headers = HEADERS
-    measureChunk = staticmethod(len)
+    position = 30
     maxChunkSize = 500
+    languageCache = StaticLanguages(LANGUAGES)
 
     def translateChunk(self, chunk, langTo):
         body = {
@@ -50,14 +57,7 @@ class Deepl(BaseTranslator):
             "usage_type": USAGE_TYPE,
             "app_information": APP_INFORMATION,
         }
-        response = self.session.post(TRANSLATE_URL, json=body).json()
-        translations = (
-            response.get("translations") if isinstance(response, dict) else None
-        )
-        if not translations:
-            raise ValueError(f"{self.providerId} returned no translation: {response!r}")
-        translation = translations[0] or {}
-        detected = (
-            translation.get("detected_source_language") or self.langFrom
-        ).lower()
-        return translation.get("text") or "", detected
+        response = self.fetchJson(TRANSLATE_URL, headers=HEADERS, body=body)
+        translation = response["translations"][0]
+        detected = translation.get("detected_source_language") or self.langFrom
+        return translation["text"], detected.lower()

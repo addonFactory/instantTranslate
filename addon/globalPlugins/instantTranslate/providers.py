@@ -10,52 +10,46 @@ from logHandler import log
 from . import translators
 from .translators.base import BaseTranslator
 
-BASE_MODULE = BaseTranslator.__module__.rsplit(".", 1)[-1]
+
+def definedProviders(module):
+    return [
+        member
+        for member in vars(module).values()
+        if isinstance(member, type)
+        and issubclass(member, BaseTranslator)
+        and member is not BaseTranslator
+        and member.__module__ == module.__name__
+    ]
 
 
 def discoverProviders():
-    providers = {}
-    for _finder, moduleName, _isPackage in pkgutil.iter_modules(translators.__path__):
-        if moduleName == BASE_MODULE:
-            continue
+    found = []
+    for module in pkgutil.iter_modules(translators.__path__):
         try:
-            module = importlib.import_module(f".{moduleName}", translators.__name__)
+            loaded = importlib.import_module(f".{module.name}", translators.__name__)
         except Exception:
-            log.exception(
-                f"Instant translate: cannot load the translators of {moduleName}"
-            )
+            log.exception(f"Instant Translate: cannot load the {module.name} service")
             continue
-        for member in vars(module).values():
-            if not isinstance(member, type) or not issubclass(member, BaseTranslator):
-                continue
-            if member is BaseTranslator:
-                continue
-            providers[member.providerId] = member
-    return dict(sorted(providers.items()))
+        found += definedProviders(loaded)
+    found.sort(key=lambda provider: (provider.position, provider.providerId))
+    return {provider.providerId: provider for provider in found}
 
-
-DEFAULT_PROVIDER_ID = "google"
 
 PROVIDERS = discoverProviders()
-if not PROVIDERS:
-    log.error("Instant translate: no translation service was found")
-DEFAULT_PROVIDER = (
-    DEFAULT_PROVIDER_ID
-    if DEFAULT_PROVIDER_ID in PROVIDERS
-    else next(iter(PROVIDERS), BaseTranslator.providerId)
-)
+DEFAULT_PROVIDER = "google" if "google" in PROVIDERS else next(iter(PROVIDERS))
+
+
+def closeSessions():
+    for provider in PROVIDERS.values():
+        provider.session.close()
 
 
 def getProvider(providerId):
-    return PROVIDERS.get(providerId) or PROVIDERS.get(DEFAULT_PROVIDER)
+    return PROVIDERS.get(providerId, PROVIDERS[DEFAULT_PROVIDER])
 
 
 def nextProvider(providerId):
     providerIds = list(PROVIDERS)
-    if not providerIds:
+    if providerId not in providerIds:
         return DEFAULT_PROVIDER
-    try:
-        index = providerIds.index(providerId)
-    except ValueError:
-        return DEFAULT_PROVIDER
-    return providerIds[(index + 1) % len(providerIds)]
+    return providerIds[(providerIds.index(providerId) + 1) % len(providerIds)]

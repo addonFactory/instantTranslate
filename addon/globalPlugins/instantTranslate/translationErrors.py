@@ -13,6 +13,10 @@ TOO_MANY_REQUESTS = 429
 REFUSED_STATUSES = (401, 403)
 
 
+class QuotaExceeded(Exception):
+    pass
+
+
 def _isTimeout(error):
     if isinstance(error, URLError) and not isinstance(error, HTTPError):
         error = error.reason
@@ -26,11 +30,13 @@ def isTransientError(error):
 
 
 def errorMessage(error):
+    if isinstance(error, QuotaExceeded) or (
+        isinstance(error, HTTPError) and error.code == TOO_MANY_REQUESTS
+    ):
+        # Translators: message presented when the translation service rejects a translation
+        # because too many were requested.
+        return _("Translation failed: too many requests, try again later")
     if isinstance(error, HTTPError):
-        if error.code == TOO_MANY_REQUESTS:
-            # Translators: message presented when the translation service rejects a translation
-            # because too many were requested.
-            return _("Translation failed: too many requests, try again later")
         if error.code in REFUSED_STATUSES:
             # Translators: message presented when the translation service denies a translation.
             return _("Translation failed: the translation service refused the request")

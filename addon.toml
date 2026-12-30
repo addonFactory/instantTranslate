@@ -55,4 +55,4 @@ extraSources = []
 
 [docs]
 # Python-Markdown extensions used when rendering documentation.
-markdownExtensions = []
+markdownExtensions = ["tables"]
