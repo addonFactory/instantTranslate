@@ -2,7 +2,7 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-from collections import namedtuple
+from dataclasses import dataclass
 
 from logHandler import log
 import addonHandler
@@ -16,7 +16,11 @@ MAX_PAIRS = len(PAIR_KEYS)
 SEPARATOR = ":"
 
 
-class LanguagePair(namedtuple("LanguagePair", ("langFrom", "langTo"))):
+@dataclass(frozen=True)
+class LanguagePair:
+    langFrom: str
+    langTo: str
+
     @classmethod
     def parse(cls, value):
         langFrom, separator, langTo = value.partition(SEPARATOR)
@@ -25,7 +29,7 @@ class LanguagePair(namedtuple("LanguagePair", ("langFrom", "langTo"))):
         return cls(langFrom, langTo)
 
     def format(self):
-        return "%s%s%s" % (self.langFrom, SEPARATOR, self.langTo)
+        return f"{self.langFrom}{SEPARATOR}{self.langTo}"
 
     @property
     def label(self):
@@ -42,7 +46,7 @@ def parsePairs(values):
         pair = LanguagePair.parse(value)
         if pair is None:
             log.warning(
-                "Instant translate: ignoring the malformed language pair %r" % (value,)
+                f"Instant translate: ignoring the malformed language pair {value!r}"
             )
             continue
         pairs.append(pair)

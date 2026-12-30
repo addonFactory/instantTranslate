@@ -14,7 +14,7 @@ summary = "Instant Translate  "
 description = "This addon translates selected or clipboard text using Translate services and presents it to the user."
 
 # version
-version = "5.1.1"
+version = "6.0.0"
 # Author(s)
 author = "Alexy Sadovoy aka Lex <lex@progger.su>, ruslan <ru2020slan@yandex.ru>, beqa <beqaprogger@gmail.com>, Mesar Hameed <mhameed@src.gnome.org>, Alberto Buffolino <a.buffolino@gmail.com>, and other NVDA contributors"
 # URL for the add-on documentation support
@@ -24,7 +24,7 @@ sourceURL = "https://github.com/addonFactory/instantTranslate"
 # Documentation file name
 docFileName = "readme.html"
 # Minimum NVDA version supported (e.g. "2018.3.0", minor version is optional)
-minimumNVDAVersion = "2019.3.0"
+minimumNVDAVersion = "2025.1.0"
 # Last NVDA version supported/tested (e.g. "2018.4.0", ideally more recent than minimum version)
 lastTestedNVDAVersion = "2026.1.0"
 # Add-on update channel (default is None, denoting stable releases,

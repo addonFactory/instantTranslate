@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 import urllib.request as urllibRequest
 
 USER_AGENT = "Mozilla/5.0"
-DEFAULT_TIMEOUT = 30
+DEFAULT_TIMEOUT = 15
 
 
 class Cancelled(Exception):
@@ -27,7 +27,7 @@ class RequestAborted(Cancelled):
 def buildUrl(url, params=None):
     if not params:
         return url
-    return "%s?%s" % (url, urlencode(params))
+    return f"{url}?{urlencode(params)}"
 
 
 class Response:

@@ -19,10 +19,10 @@ def discoverProviders():
         if moduleName == BASE_MODULE:
             continue
         try:
-            module = importlib.import_module(".%s" % moduleName, translators.__name__)
+            module = importlib.import_module(f".{moduleName}", translators.__name__)
         except Exception:
             log.exception(
-                "Instant translate: cannot load the translators of %s" % moduleName
+                f"Instant translate: cannot load the translators of {moduleName}"
             )
             continue
         for member in vars(module).values():

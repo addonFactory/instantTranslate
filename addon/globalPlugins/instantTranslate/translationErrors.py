@@ -3,7 +3,6 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-import socket
 from urllib.error import HTTPError, URLError
 
 import addonHandler
@@ -17,7 +16,13 @@ REFUSED_STATUSES = (401, 403)
 def _isTimeout(error):
     if isinstance(error, URLError) and not isinstance(error, HTTPError):
         error = error.reason
-    return isinstance(error, (socket.timeout, TimeoutError))
+    return isinstance(error, TimeoutError)
+
+
+def isTransientError(error):
+    if isinstance(error, HTTPError):
+        return error.code >= 500
+    return _isTimeout(error)
 
 
 def errorMessage(error):

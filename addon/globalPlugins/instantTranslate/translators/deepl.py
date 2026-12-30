@@ -55,9 +55,7 @@ class Deepl(BaseTranslator):
             response.get("translations") if isinstance(response, dict) else None
         )
         if not translations:
-            raise ValueError(
-                "%s returned no translation: %r" % (self.providerId, response)
-            )
+            raise ValueError(f"{self.providerId} returned no translation: {response!r}")
         translation = translations[0] or {}
         detected = (
             translation.get("detected_source_language") or self.langFrom
