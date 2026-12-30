@@ -14,6 +14,7 @@ import globalVars
 from logHandler import log
 
 from ..httpClient import DEFAULT_TIMEOUT, Session
+from ..translationErrors import isTransientError
 
 # Each group has to be a class of possible breaking points for the writing script.
 # Usually this is the major syntax marks, such as: full stop, comma, exclaim, question, etc.
@@ -22,6 +23,9 @@ ARABIC_BREAKS = "[،؛؟]"
 # U+3000 to U+303F, U+FE10 to U+FE1F, U+FE30 to U+FE6F, U+FF01 to U+FF60
 CHINESE_BREAKS = "[　-〿︐-︟︰-﹯！-｠]"
 LATIN_BREAKS = r"[.,!?;:]"
+RETRY_DELAY = 1
+
+WORD_BREAKS = (" ", "\t", "\u3000")
 LINE_ENDING_PATTERN = re.compile(r"\r\n|\r")
 
 LINE_RUN_PATTERN = re.compile(r"(\n+)")
@@ -56,6 +60,9 @@ def splitChunks(text, chunkSize, measure=len):
     def cutBySize(start, end):
         while sizeOf(start, end) > chunkSize:
             stop = max(start + 1, bisect_right(sizes, sizes[start] + chunkSize) - 1)
+            space = max(text.rfind(char, start + 1, stop) for char in WORD_BREAKS)
+            if space > start:
+                stop = space + 1
             yield text[start:stop]
             start = stop
 
@@ -110,13 +117,13 @@ class LanguageCache:
 
     def _loadFrom(self, path):
         try:
-            with open(path, "r", encoding="utf-8") as cacheFile:
+            with open(path, encoding="utf-8") as cacheFile:
                 cached = json.load(cacheFile)
         except FileNotFoundError:
             return False
         except Exception:
             log.warning(
-                "Instant translate: unreadable language cache %s" % path,
+                f"Instant translate: unreadable language cache {path}",
                 exc_info=True,
             )
             return False
@@ -139,7 +146,7 @@ class LanguageCache:
                 )
         except Exception:
             log.warning(
-                "Instant translate: cannot write language cache %s" % self.path,
+                f"Instant translate: cannot write language cache {self.path}",
                 exc_info=True,
             )
 
@@ -217,11 +224,10 @@ class BaseTranslator(threading.Thread):
         onProgress=None,
         onFinished=None,
     ):
-        super().__init__(name="InstantTranslate%s" % type(self).__name__, daemon=True)
+        super().__init__(name=f"InstantTranslate{type(self).__name__}", daemon=True)
         if langFrom != "auto" and langSwap is not None:
             raise ValueError(
-                "langSwap=%r is only meaningful with langFrom='auto', got langFrom=%r"
-                % (langSwap, langFrom)
+                f"langSwap={langSwap!r} is only meaningful with langFrom='auto', got langFrom={langFrom!r}"
             )
         self.langFrom = langFrom
         self.langTo = langTo
@@ -261,7 +267,7 @@ class BaseTranslator(threading.Thread):
             self.session.close()
         except Exception:
             log.debug(
-                "Instant translate: cannot abort the request of %s" % self.providerId,
+                f"Instant translate: cannot abort the request of {self.providerId}",
                 exc_info=True,
             )
 
@@ -287,19 +293,19 @@ class BaseTranslator(threading.Thread):
                 self._report(self.onProgress)
                 continue
             try:
-                translation, detected = self.translateChunk(stripped, self.langTo)
+                translation, detected = self._requestChunk(stripped, self.langTo)
                 self.detectedLanguage = self.legacyCodes.get(detected, detected)
                 if isFirst and self.shouldSwap():
                     self.langTo = self.langSwap
-                    translation, detected = self.translateChunk(stripped, self.langTo)
+                    translation, detected = self._requestChunk(stripped, self.langTo)
                 isFirst = False
                 translation = leading + translation + trailing
             except Exception as error:
                 if self.shouldStop:
                     return
                 log.exception(
-                    "Instant translate: %s cannot translate %r"
-                    % (self.providerId, chunk)
+                    f"Instant translate: {self.providerId} cannot translate a part of"
+                    f" {len(chunk)} characters"
                 )
                 self.error = error
                 return
@@ -308,6 +314,19 @@ class BaseTranslator(threading.Thread):
             self._report(self.onProgress)
         if self.lineEnding != "\n":
             self.translation = self.translation.replace("\n", self.lineEnding)
+
+    def _requestChunk(self, chunk, langTo):
+        try:
+            return self.translateChunk(chunk, langTo)
+        except Exception as error:
+            if self.shouldStop or not isTransientError(error):
+                raise
+            log.debug(
+                f"Instant translate: {self.providerId} retries after {error!r}",
+            )
+            if self._stopEvent.wait(RETRY_DELAY):
+                raise
+        return self.translateChunk(chunk, langTo)
 
     def _reportOutcome(self):
         if not self.shouldStop:
@@ -320,7 +339,7 @@ class BaseTranslator(threading.Thread):
         try:
             callback(self)
         except Exception:
-            log.exception("Instant translate: a %s callback failed" % self.providerId)
+            log.exception(f"Instant translate: a {self.providerId} callback failed")
 
     def shouldSwap(self):
         return (

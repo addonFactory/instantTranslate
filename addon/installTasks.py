@@ -1,8 +1,8 @@
 import importlib.util
 import os.path
+import sys
 
 import addonHandler
-import gui
 import wx
 
 addon = addonHandler.getCodeAddon()
@@ -18,15 +18,13 @@ addonHandler.initTranslation()
 
 def loadDonateDialog():
     spec = importlib.util.spec_from_file_location(
-        "%s_donateDialog" % addon.name, DONATE_DIALOG_PATH
+        f"{addon.name}_donateDialog", DONATE_DIALOG_PATH
     )
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
 def onInstall():
-    requestDonations = loadDonateDialog().requestDonations
-    gui.mainFrame.prePopup()
-    wx.CallAfter(requestDonations, gui.mainFrame)
-    gui.mainFrame.postPopup()
+    wx.CallAfter(loadDonateDialog().requestDonations, None)

@@ -27,7 +27,7 @@ def getDefaultTargetLanguage():
 
 confspec = {
     "sourceLanguage": "string(default=auto)",
-    "targetLanguage": "string(default=%s)" % getDefaultTargetLanguage(),
+    "targetLanguage": f"string(default={getDefaultTargetLanguage()})",
     "swapLanguage": "string(default=en)",
     "copyTranslation": "boolean(default=true)",
     "autoSwap": "boolean(default=true)",
@@ -38,8 +38,9 @@ confspec = {
     "provider": "string(default=google)",
     "announceStart": "boolean(default=true)",
     "announceDetectedLanguage": "boolean(default=false)",
-    "outputMode": 'option("%s", "%s", "%s", default="%s")'
-    % (OUTPUT_SPEECH, OUTPUT_WINDOW, OUTPUT_BOTH, OUTPUT_SPEECH),
+    "recentSourceLanguages": "string_list(default=list())",
+    "recentTargetLanguages": "string_list(default=list())",
+    "outputMode": f'option("{OUTPUT_SPEECH}", "{OUTPUT_WINDOW}", "{OUTPUT_BOTH}", default="{OUTPUT_SPEECH}")',
 }
 
 RENAMED_KEYS = {
@@ -55,29 +56,16 @@ RENAMED_KEYS = {
 }
 
 
-def migrateSection(section):
-    changed = False
-    for oldKey, newKey in RENAMED_KEYS.items():
-        if oldKey not in section:
-            continue
-        if newKey not in section:
-            section[newKey] = section[oldKey]
-        del section[oldKey]
-        changed = True
-    return changed
-
-
 def migrateProfiles(profiles):
     for profile in profiles:
-        section = profile.get(SECTION)
-        if section is not None:
-            migrateSection(section)
+        section = profile.get(SECTION, {})
+        for oldKey, newKey in RENAMED_KEYS.items():
+            if oldKey in section:
+                section.setdefault(newKey, section.pop(oldKey))
 
 
 class ConfigOption:
     def __set_name__(self, ownerType, name):
-        if name not in confspec:
-            raise KeyError("%r is not an Instant Translate configuration key" % (name,))
         self.key = name
 
     def __get__(self, owner, ownerType=None):

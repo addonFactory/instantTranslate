@@ -3,7 +3,8 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-from collections import OrderedDict, namedtuple
+from collections import OrderedDict
+from dataclasses import dataclass
 import threading
 
 from tones import beep
@@ -13,22 +14,45 @@ from .providers import getProvider
 TRANSLATION_CACHE_SIZE = 100
 
 PROGRESS_BEEP_INTERVAL = 1
-PROGRESS_BEEP_PITCH = 500
+PROGRESS_BEEP_START_PITCH = 400
+PROGRESS_BEEP_END_PITCH = 1000
 PROGRESS_BEEP_DURATION = 100
 
-TranslationRequest = namedtuple(
-    "TranslationRequest", ("provider", "text", "langFrom", "langTo", "langSwap")
-)
-TranslationResult = namedtuple(
-    "TranslationResult", ("translation", "langTo", "detectedLanguage")
-)
-TranslationProgress = namedtuple(
-    "TranslationProgress", ("done", "total", "remaining", "percent")
-)
+
+@dataclass(frozen=True)
+class TranslationRequest:
+    provider: str
+    text: str
+    langFrom: str
+    langTo: str
+    langSwap: str | None = None
+
+
+@dataclass(frozen=True)
+class TranslationResult:
+    translation: str
+    langTo: str
+    detectedLanguage: str
+
+
+@dataclass(frozen=True)
+class TranslationProgress:
+    done: int
+    total: int
+    remaining: int
+    percent: int
+
+
+def progressPitch(percent):
+    percent = min(100, max(0, percent))
+    return PROGRESS_BEEP_START_PITCH + (
+        (PROGRESS_BEEP_END_PITCH - PROGRESS_BEEP_START_PITCH) * percent // 100
+    )
 
 
 class ProgressBeeper:
-    def __init__(self, interval=PROGRESS_BEEP_INTERVAL):
+    def __init__(self, getPercent, interval=PROGRESS_BEEP_INTERVAL):
+        self.getPercent = getPercent
         self.interval = interval
         self._lock = threading.Lock()
         self._stopEvent = None
@@ -41,7 +65,7 @@ class ProgressBeeper:
 
         def tick():
             while not stopEvent.wait(self.interval):
-                beep(PROGRESS_BEEP_PITCH, PROGRESS_BEEP_DURATION)
+                beep(progressPitch(self.getPercent()), PROGRESS_BEEP_DURATION)
 
         threading.Thread(
             target=tick, daemon=True, name="InstantTranslateProgressBeeper"
@@ -58,7 +82,7 @@ class TranslationManager:
     def __init__(self, cacheSize=TRANSLATION_CACHE_SIZE, beeper=None):
         self._cacheSize = cacheSize
         self._cache = OrderedDict()
-        self._beeper = beeper or ProgressBeeper()
+        self._beeper = beeper or ProgressBeeper(self._percentDone)
         self._lock = threading.Lock()
         self._active = set()
         self._beeping = set()
@@ -132,6 +156,10 @@ class TranslationManager:
         total = sum(translator.totalChunks for translator in translators)
         percent = 100 if not total else int(round(done * 100.0 / total))
         return TranslationProgress(done, total, total - done, percent)
+
+    def _percentDone(self):
+        progress = self.progress()
+        return progress.percent if progress is not None else 0
 
     def stopAll(self):
         translators = self._activeTranslators()

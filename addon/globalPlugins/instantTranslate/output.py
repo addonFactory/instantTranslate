@@ -6,62 +6,46 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-from collections import namedtuple
+from dataclasses import dataclass
+from functools import partial
 from html import escape
-
-import threading
 
 import addonHandler
 import braille
-import core
+import queueHandler
 
 from speech import speak
-
-try:
-    from speech import speech
-except ImportError:
-    import speech
-
-try:
-    from speech.commands import LangChangeCommand
-except ImportError:
-    from speech import LangChangeCommand
+from speech.commands import LangChangeCommand
+from speech.speech import SpeechMode, getState, setSpeechMode
 
 from .languageNames import getLanguageName
+from .translationManager import TranslationResult
 
 addonHandler.initTranslation()
 
-Translation = namedtuple("Translation", ("original", "result"))
+
+@dataclass(frozen=True)
+class Translation:
+    original: str
+    result: TranslationResult
 
 
-def _isSpeechOnDemandAvailable():
-    # NVDA 2024.1+
-    speechMode = getattr(speech, "SpeechMode", None)
-    return speechMode is not None and hasattr(speechMode, "onDemand")
-
-
-SPEAK_ON_DEMAND = {"speakOnDemand": True} if _isSpeechOnDemandAvailable() else {}
+def onMainThread(function):
+    return partial(queueHandler.queueFunction, queueHandler.eventQueue, function)
 
 
 def isSpeechModeOnDemand():
-    return (
-        _isSpeechOnDemandAvailable()
-        and speech.getState().speechMode == speech.SpeechMode.onDemand
-    )
+    return getState().speechMode == SpeechMode.onDemand
 
 
 def executeWithSpeakOnDemand(function, *args, **kwargs):
-    if threading.get_ident() != core.mainThreadId:
-        raise RuntimeError(
-            "This function should only be executed from the main thread."
-        )
     if not isSpeechModeOnDemand():
         return function(*args, **kwargs)
     try:
-        speech.setSpeechMode(speech.SpeechMode.talk)
+        setSpeechMode(SpeechMode.talk)
         return function(*args, **kwargs)
     finally:
-        speech.setSpeechMode(speech.SpeechMode.onDemand)
+        setSpeechMode(SpeechMode.onDemand)
 
 
 def speechSequence(text, language):
@@ -75,12 +59,10 @@ def announce(text, language):
 
 def _htmlSection(heading, text, language):
     paragraphs = "".join(
-        "<p>%s</p>" % escape(line) for line in text.split("\n") if line.strip()
+        f"<p>{escape(line)}</p>" for line in text.split("\n") if line.strip()
     )
-    return '<h2>%s</h2><div lang="%s">%s</div>' % (
-        escape(heading),
-        escape(language),
-        paragraphs,
+    return (
+        f'<h2>{escape(heading)}</h2><div lang="{escape(language)}">{paragraphs}</div>'
     )
 
 

@@ -12,7 +12,7 @@ To configure source, target and in case swap language, go to: NVDA Menu >> Prefe
 
 The settings are arranged in groups:
 
-* Service and languages: the "Translation service", "Source language" and "Target language" comboboxes.
+* Service and languages: the "Translation service", "Source language" and "Target language" comboboxes. The 5 source and the 5 target languages you used last are listed first, after the automatic detection.
 * Swapping: shown only when the source language is set to the auto option (the first choice); it holds the "Language for swapping" combobox and the auto-swap checkbox.
 * Text and results: "Present translations", which speaks translations, shows them in a window with their original text, or both; "Replace underscores with spaces", which may give better translations of identifiers; and "Copy translation result to clipboard". Automatic translation of speech is always spoken.
 * Feedback: what is announced while a translation runs, described below, and "Announce the detected language when the source language is automatic", which says the language recognized in the text before its translation.

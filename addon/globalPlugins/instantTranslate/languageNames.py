@@ -8,7 +8,7 @@
 
 from locale import strxfrm
 
-from languageHandler import getLanguageDescription
+import languageHandler
 from logHandler import log
 import addonHandler
 
@@ -17,7 +17,7 @@ from .translators.google import languageCache
 addonHandler.initTranslation()
 
 
-def g(code, short=False):
+def getLanguageDescription(code, short=False):
     """Return a description for the language code passed as parameter. The first found code is returned.
     The check order is the following:
     - the code in the forced codes list, i.e. codes for which NVDA/Windows do not return a satisfactory description
@@ -32,7 +32,7 @@ def g(code, short=False):
         return _("Automatic")
     if code in forced_codes:
         return forced_codes[code]
-    res = getLanguageDescription(code)
+    res = languageHandler.getLanguageDescription(code)
     if res is not None:
         return res
     if code in needed_codes:
@@ -261,7 +261,7 @@ TARGET_ONLY_CODES = frozenset(["zh-TW"])
 
 def getLanguages(kind, cache=None):
     if kind not in ("source", "target"):
-        raise ValueError('kind has to be "source" or "target", got %r' % (kind,))
+        raise ValueError(f'kind has to be "source" or "target", got {kind!r}')
     languages = cache.get() if cache is not None else None
     codes = languages.get(kind) if languages else None
     if not codes:
@@ -275,19 +275,18 @@ def getLanguages(kind, cache=None):
 
 def _withAutoFirst(languages):
     others = {name: code for name, code in languages.items() if code != AUTO}
-    return dict([(g(AUTO), AUTO)] + list(others.items()))
+    return dict([(getLanguageDescription(AUTO), AUTO)] + list(others.items()))
 
 
 def _byName(codes):
     byName = {}
     for code, reportedName in codes.items():
-        name = g(code)
+        name = getLanguageDescription(code)
         if name == code and reportedName:
             name = reportedName
         if name in byName:
             log.error(
-                'Unable to add "%s" (code "%s"): this language name already exists for code "%s".'
-                % (name, code, byName[name])
+                f'Unable to add "{name}" (code "{code}"): this language name already exists for code "{byName[name]}".'
             )
             continue
         byName[name] = code
@@ -295,7 +294,7 @@ def _byName(codes):
 
 
 def getLanguageName(code, short=False):
-    name = g(code, short=short)
+    name = getLanguageDescription(code, short=short)
     if name != code:
         return name
     languages = languageCache.get(refresh=False) or {}

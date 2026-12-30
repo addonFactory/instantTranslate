@@ -17,6 +17,7 @@ from .languageChoice import LanguageChoice
 from .languagePairs import MAX_PAIRS, LanguagePair, formatPairs, parsePairs, slotLabel
 from .languageNames import AUTO, getLanguages
 from .providers import PROVIDERS, getProvider
+from .recentLanguages import remember, withRecentFirst
 
 addonHandler.initTranslation()
 
@@ -78,7 +79,7 @@ CHECKBOXES = (
         SWAP_GROUP,
         "autoSwap",
         # Translators: A setting in addon settings dialog, shown if source language is on auto.
-        _("Swap automatically when the text is in the target language (experimental)"),
+        _("Swap automatically when the text is in the target language"),
     ),
     (
         TEXT_GROUP,
@@ -121,6 +122,8 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         helper = gui.guiHelper.BoxSizerHelper(self, sizer=sizer)
         self.provider = self.addonConf["provider"]
         self.sourceLangs, self.targetLangs = providerLanguages(self.provider)
+        self.recentSources = list(self.addonConf["recentSourceLanguages"])
+        self.recentTargets = list(self.addonConf["recentTargetLanguages"])
         self.languagePairs = parsePairs(self.addonConf["languagePairs"])
         groups = {
             key: addGroup(self, helper, label) for key, label in GROUP_LABELS.items()
@@ -141,7 +144,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
             languagesHelper,
             # Translators: A setting in addon settings dialog.
             _("Source language:"),
-            self.sourceLangs,
+            self.sourceLanguages(),
             self.addonConf["sourceLanguage"],
         )
         self.sourceChoice.control.Bind(wx.EVT_CHOICE, self.onSourceSelect)
@@ -149,7 +152,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
             languagesHelper,
             # Translators: A setting in addon settings dialog.
             _("Target language:"),
-            self.targetLangs,
+            self.targetLanguages(),
             self.addonConf["targetLanguage"],
         )
 
@@ -158,7 +161,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
             groups[SWAP_GROUP][1],
             # Translators: A setting in addon settings dialog, shown if source language is on auto.
             _("Language for swapping:"),
-            self.targetLangs,
+            self.targetLanguages(),
             self.addonConf["swapLanguage"],
         )
 
@@ -193,6 +196,19 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         helper.addItem(buttons)
         self.updateSwapControls()
 
+    def sourceLanguages(self):
+        return withRecentFirst(self.sourceLangs, self.recentSources)
+
+    def targetLanguages(self):
+        return withRecentFirst(self.targetLangs, self.recentTargets)
+
+    def pairLanguages(self):
+        return self.sourceLanguages(), self.targetLanguages()
+
+    def rememberPair(self, pair):
+        self.recentSources = remember(self.recentSources, [pair.langFrom])
+        self.recentTargets = remember(self.recentTargets, [pair.langTo])
+
     def postInit(self):
         self.sourceChoice.control.SetFocus()
 
@@ -203,7 +219,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
 
     def onLanguagePairs(self, evt):
         dialog = LanguagePairsDialog(
-            self, self.languagePairs, self.sourceLangs, self.targetLangs
+            self, self.languagePairs, self.pairLanguages, self.rememberPair
         )
         try:
             if dialog.ShowModal() == wx.ID_OK:
@@ -215,9 +231,9 @@ class InstantTranslateSettingsPanel(SettingsPanel):
     def onProviderSelect(self, event):
         self.provider = list(PROVIDERS)[self._providerChoice.GetSelection()]
         self.sourceLangs, self.targetLangs = providerLanguages(self.provider)
-        self.sourceChoice.setLanguages(self.sourceLangs)
-        self.targetChoice.setLanguages(self.targetLangs)
-        self.swapChoice.setLanguages(self.targetLangs)
+        self.sourceChoice.setLanguages(self.sourceLanguages())
+        self.targetChoice.setLanguages(self.targetLanguages())
+        self.swapChoice.setLanguages(self.targetLanguages())
         self.updateSwapControls()
 
     def onSourceSelect(self, event):
@@ -242,15 +258,22 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         for key, checkbox in self.checkboxes.items():
             self.addonConf[key] = checkbox.GetValue()
         self.addonConf["languagePairs"] = formatPairs(self.languagePairs)
+        self.addonConf["recentSourceLanguages"] = remember(
+            self.recentSources, [self.sourceChoice.code]
+        )
+        targets = [self.targetChoice.code]
+        if self.sourceChoice.code == AUTO:
+            targets.append(self.swapChoice.code)
+        self.addonConf["recentTargetLanguages"] = remember(self.recentTargets, targets)
 
 
 class LanguagePairsDialog(wx.Dialog):
-    def __init__(self, parent, pairs, sourceLangs, targetLangs):
+    def __init__(self, parent, pairs, languageLists, onPairChosen):
         # Translators: title of the dialog managing the language pairs.
         super().__init__(parent, title=_("Language pairs"))
         self.pairs = list(pairs)
-        self.sourceLangs = sourceLangs
-        self.targetLangs = targetLangs
+        self.languageLists = languageLists
+        self.onPairChosen = onPairChosen
 
         mainSizer = wx.BoxSizer(wx.VERTICAL)
         helper = gui.guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
@@ -316,11 +339,15 @@ class LanguagePairsDialog(wx.Dialog):
         self.updateButtons()
 
     def editPair(self, pair=None):
-        dialog = LanguagePairDialog(self, self.sourceLangs, self.targetLangs, pair)
+        dialog = LanguagePairDialog(self, *self.languageLists(), pair)
         try:
-            return dialog.pair if dialog.ShowModal() == wx.ID_OK else None
+            if dialog.ShowModal() != wx.ID_OK:
+                return None
+            chosen = dialog.pair
         finally:
             dialog.Destroy()
+        self.onPairChosen(chosen)
+        return chosen
 
     def onAdd(self, evt):
         if len(self.pairs) >= MAX_PAIRS:

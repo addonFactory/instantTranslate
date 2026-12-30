@@ -6,64 +6,49 @@
 # See the file COPYING for more details.
 
 
-from collections import namedtuple
 from functools import wraps
 from html import escape
 
+import addonHandler
 import scriptHandler
 
-SCRIPT_PREFIX = "script_"
-
-LayerCommand = namedtuple(
-    "LayerCommand", ("keys", "label", "scriptName", "description")
-)
+addonHandler.initTranslation()
 
 
-def layerScript(key, description, label=None, **scriptKwargs):
-    keys = (key,) if isinstance(key, str) else tuple(key)
-    if not keys:
-        raise ValueError("A layer command needs at least one key")
-
+def layerScript(key, **scriptKwargs):
     def decorate(script):
-        script = scriptHandler.script(description=description, **scriptKwargs)(script)
-        script.layerKeys = keys
-        script.layerLabel = label or ", ".join(keys)
+        script = scriptHandler.script(**scriptKwargs)(script)
+        script.layerKey = key
         return script
 
     return decorate
 
 
-def getLayerCommands(pluginType):
-    commands = {}
-    for pluginClass in reversed(pluginType.__mro__):
-        for name, member in vars(pluginClass).items():
-            keys = getattr(member, "layerKeys", None)
-            if keys is None or not name.startswith(SCRIPT_PREFIX):
-                continue
-            commands[name] = LayerCommand(
-                keys,
-                member.layerLabel,
-                name[len(SCRIPT_PREFIX) :],
-                member.__doc__ or "",
-            )
-    return list(commands.values())
-
-
-def getLayerGestures(pluginType):
+def layerScripts(pluginType):
     return {
-        "kb:%s" % key: command.scriptName
-        for command in getLayerCommands(pluginType)
-        for key in command.keys
+        name.removeprefix("script_"): script
+        for name, script in vars(pluginType).items()
+        if hasattr(script, "layerKey")
     }
 
 
-def getLayerHelp(pluginType):
-    items = "".join(
-        "<li><strong>%s</strong>: %s</li>"
-        % (escape(command.label), escape(command.description))
-        for command in getLayerCommands(pluginType)
-    )
-    return "<ul>%s</ul>" % items
+def layerGestures(pluginType):
+    return {
+        f"kb:{script.layerKey}": name
+        for name, script in layerScripts(pluginType).items()
+    }
+
+
+def getLayerHelp(pluginType, assignedGestures):
+    items = []
+    for name, script in layerScripts(pluginType).items():
+        item = f"<strong>{escape(script.layerKey)}</strong>: {escape(script.__doc__)}"
+        if gestures := assignedGestures.get(name):
+            # Translators: in the list of layer commands, introduces the gestures the user
+            # assigned to a command in the Input gestures dialog, such as "NVDA+control+t".
+            item += escape(_(" Also: {gestures}.").format(gestures=", ".join(gestures)))
+        items.append(f"<li>{item}</li>")
+    return f"<ul>{''.join(items)}</ul>"
 
 
 def finally_(func, final):
