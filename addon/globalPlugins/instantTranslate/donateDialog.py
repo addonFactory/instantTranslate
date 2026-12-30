@@ -1,4 +1,4 @@
-# donate_dialog.py
+# donateDialog.py
 # Copyright (C) 2022-2023 Beqa Gozalishvili <beqaprogger@gmail.com>
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
@@ -30,10 +30,16 @@ class DonationDialog(MessageDialog):
 
     def _addButtons(self, buttonHelper):
         paypalBtn = buttonHelper.addButton(
-            self, label=_("Donate via Paypal"), name="PAYPAL_URL"
+            self,
+            # Translators: a button of the donation dialog, opening the PayPal donation page.
+            label=_("Donate via Paypal"),
+            name="PAYPAL_URL",
         )
         yoomoneyBtn = buttonHelper.addButton(
-            self, label=_("Donate via Yoomoney"), name="YOOMONEY_URL"
+            self,
+            # Translators: a button of the donation dialog, opening the YooMoney donation page.
+            label=_("Donate via Yoomoney"),
+            name="YOOMONEY_URL",
         )
         paypalBtn.Bind(wx.EVT_BUTTON, self.onDonate)
         yoomoneyBtn.Bind(wx.EVT_BUTTON, self.onDonate)
@@ -50,7 +56,9 @@ class DonationDialog(MessageDialog):
 def requestDonations(parentWindow):
     addon = addonHandler.getCodeAddon()
     addonName = addon.name
+    # Translators: title of the donation dialog. {name} is the name of the add-on.
     title = _("Request for contributions to {name}").format(name=addonName)
+    # Translators: message of the donation dialog. {name} is the name of the add-on.
     message = _(
         "{name} is a free add-on for NVDA.\n"
         "You can make a donation to its author to support further development of this and other free projects.\n"

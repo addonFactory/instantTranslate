@@ -7,11 +7,11 @@ from collections import namedtuple
 from logHandler import log
 import addonHandler
 
-from .langslist import getLanguageName
+from .languageNames import getLanguageName
 
 addonHandler.initTranslation()
 
-PAIR_KEYS = ("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+PAIR_KEYS = "1234567890"
 MAX_PAIRS = len(PAIR_KEYS)
 SEPARATOR = ":"
 
@@ -20,7 +20,7 @@ class LanguagePair(namedtuple("LanguagePair", ("langFrom", "langTo"))):
     @classmethod
     def parse(cls, value):
         langFrom, separator, langTo = value.partition(SEPARATOR)
-        if not separator or not langFrom or not langTo:
+        if not langFrom or not langTo:
             return None
         return cls(langFrom, langTo)
 
@@ -57,4 +57,5 @@ def formatPairs(pairs):
 
 def slotLabel(index, pair):
     # Translators: an entry of the language pairs list. {key} is the key of the layer activating the
+    # pair, {pair} the pair, such as "German to English".
     return _("{key}: {pair}").format(key=PAIR_KEYS[index], pair=pair.label)

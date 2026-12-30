@@ -1,4 +1,4 @@
-# interface.py
+# settingsPanel.py
 # Copyright (C) 2012-2026 Aleksey Sadovoy AKA Lex <lex@progger.ru>,
 # ruslan <ru2020slan@yandex.ru>,
 # Beka Gozalishvili <beqaprogger@gmail.com>
@@ -10,7 +10,7 @@ import wx
 import gui
 import gui.guiHelper
 from gui.settingsDialogs import SettingsPanel
-from .langslist import g, getLanguages
+from .languageNames import g, getLanguages
 from .languagePairs import MAX_PAIRS, LanguagePair, formatPairs, parsePairs, slotLabel
 from .providers import PROVIDERS, getProvider
 import addonHandler
@@ -49,14 +49,15 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         self.sourceLangs, self.targetLangs = providerLanguages(self.provider)
         self.languagePairs = parsePairs(self.addonConf["pairs"])
 
-        # Translators: Help message for a dialog.
         helpLabel = wx.StaticText(
-            self, label=_("Select translation source and target language:")
+            self,
+            # Translators: Help message for a dialog.
+            label=_("Select translation source and target language:"),
         )
         sizer.Add(helpLabel)
 
-        # Translators: A setting in addon settings dialog, selecting the translation service to use.
         self._providerChoice = helper.addLabeledControl(
+            # Translators: A setting in addon settings dialog, selecting the translation service to use.
             _("Translation service:"),
             wx.Choice,
             choices=[provider.providerName for provider in PROVIDERS.values()],
@@ -91,10 +92,10 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         )
         self._fromChoice.Bind(wx.EVT_CHOICE, self.onFromSelect)
 
-        # Translators: A setting in addon settings dialog, shown if source language is on auto.
         self.autoSwapChk = helper.addItem(
             wx.CheckBox(
                 self,
+                # Translators: A setting in addon settings dialog, shown if source language is on auto.
                 label=_(
                     "Activate the auto-swap if recognized source is equal to the target (experimental)"
                 ),
@@ -102,16 +103,19 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         )
         self.autoSwapChk.SetValue(self.addonConf["autoswap"])
 
-        # Translators: A setting in addon settings dialog.
         self.copyTranslationChk = helper.addItem(
-            wx.CheckBox(self, label=_("Copy translation result to clipboard"))
+            wx.CheckBox(
+                self,
+                # Translators: A setting in addon settings dialog.
+                label=_("Copy translation result to clipboard"),
+            )
         )
         self.copyTranslationChk.SetValue(self.addonConf["copytranslatedtext"])
 
-        # Translators: A setting in addon settings dialog.
         self.replaceUnderscores = helper.addItem(
             wx.CheckBox(
                 self,
+                # Translators: A setting in addon settings dialog.
                 label=_(
                     "Replace underscores with spaces (May provide better translation results depending on context)"
                 ),
@@ -119,15 +123,21 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         )
         self.replaceUnderscores.SetValue(self.addonConf["replaceUnderscores"])
 
-        # Translators: A setting in addon settings dialog.
         self.progressBeepsChk = helper.addItem(
-            wx.CheckBox(self, label=_("Beep while a translation is in progress"))
+            wx.CheckBox(
+                self,
+                # Translators: A setting in addon settings dialog.
+                label=_("Beep while a translation is in progress"),
+            )
         )
         self.progressBeepsChk.SetValue(self.addonConf["progressbeeps"])
 
-        # Translators: A setting in addon settings dialog.
         self.announceStartChk = helper.addItem(
-            wx.CheckBox(self, label=_("Announce when a translation starts"))
+            wx.CheckBox(
+                self,
+                # Translators: A setting in addon settings dialog.
+                label=_("Announce when a translation starts"),
+            )
         )
         self.announceStartChk.SetValue(self.addonConf["announcestart"])
 
@@ -135,9 +145,12 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         self.pairsBtn = helper.addItem(wx.Button(self, label=_("Language &pairs...")))
         self.pairsBtn.Bind(wx.EVT_BUTTON, self.onLanguagePairs)
 
-        # Translators: A setting in addon settings dialog.
         self.donateBtn = helper.addItem(
-            wx.Button(self, label=_("Support an author..."))
+            wx.Button(
+                self,
+                # Translators: A button in addon settings dialog, opening the donation dialog.
+                label=_("Support an author..."),
+            )
         )
         self.donateBtn.Bind(wx.EVT_BUTTON, self.onDonate)
 
@@ -159,7 +172,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         self._fromChoice.SetFocus()
 
     def onDonate(self, evt):
-        from .donate_dialog import requestDonations
+        from .donateDialog import requestDonations
 
         requestDonations(self)
 

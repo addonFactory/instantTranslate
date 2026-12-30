@@ -7,206 +7,61 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-from collections import OrderedDict, namedtuple
-from functools import wraps
-from html import escape
-from .interface import InstantTranslateSettingsPanel
-from .langslist import getLanguageName
-from .speechOnDemand import getSpeechOnDemandParameter, executeWithSpeakOnDemand
-from locale import getlocale
-from tones import beep
-from .translators.google import languageCache
-from .providers import getProvider, nextProvider
-from .languagePairs import MAX_PAIRS, PAIR_KEYS, parsePairs
 import addonHandler
 import api
 import config
 import globalPluginHandler
 import globalVars
 import gui
-import languageHandler
 import queueHandler
 import scriptHandler
+import speechViewer
 import textInfos
-import threading
 import tones
 import ui
-from speech import speak
-
-try:
-    from speech.commands import LangChangeCommand
-except ImportError:
-    from speech import LangChangeCommand
-import braille
 import wx
-import speechViewer
 
-try:
-    # For NVDA 2021.1 and above
-    from speech import speech
-except ImportError:
-    # For NVDA 2020.4 and below
-    import speech
+from .addonConfig import SECTION, ConfigOption, confspec
+from .settingsPanel import InstantTranslateSettingsPanel
+from .languagePairs import MAX_PAIRS, PAIR_KEYS, parsePairs
+from .languageNames import getLanguageName
+from .layer import (
+    SCRIPT_PREFIX,
+    finally_,
+    getLayerGestures,
+    getLayerHelp,
+    layerScript,
+)
+from .output import (
+    SPEAK_ON_DEMAND,
+    announce,
+    executeWithSpeakOnDemand,
+    isSpeechModeOnDemand,
+    speech,
+    speechSequence,
+)
+from .providers import getProvider, nextProvider
+from .translationManager import TranslationManager, TranslationRequest
+from .translators.google import languageCache
 
-
-_curAddon = addonHandler.getCodeAddon()
-addonName = _curAddon.name.lower()
-_addonSummary = _curAddon.manifest["summary"]
+_addonSummary = addonHandler.getCodeAddon().manifest["summary"]
 addonHandler.initTranslation()
 
 
-def getLocaleLanguage():
-    lang = getlocale()[0] or languageHandler.getLanguage() or "en"
-    if lang == "zh_HK":
-        return "zh-TW"
-    elif lang.startswith("zh"):
-        return lang.replace("_", "-")
-    else:
-        return lang.split("_")[0]
+def popupSettingsDialog(panelClass):
+    try:
+        popup = gui.mainFrame.popupSettingsDialog
+    except AttributeError:
+        popup = gui.mainFrame._popupSettingsDialog
+    popup(gui.settingsDialogs.NVDASettingsDialog, panelClass)
 
 
-confspec = {
-    "from": "string(default=auto)",
-    "into": f"string(default={getLocaleLanguage()})",
-    "swap": "string(default=en)",
-    "copytranslatedtext": "boolean(default=true)",
-    "autoswap": "boolean(default=true)",
-    "isautoswapped": "boolean(default=false)",
-    "replaceUnderscores": "boolean(default=false)",
-    "progressbeeps": "boolean(default=true)",
-    "pairs": "string_list(default=list())",
-    "provider": "string(default=google)",
-    "announcestart": "boolean(default=true)",
-}
+def onMainThread(function):
 
+    def queue(*args):
+        queueHandler.queueFunction(queueHandler.eventQueue, function, *args)
 
-class ConfigOption:
-    def __init__(self, key):
-        if key not in confspec:
-            raise KeyError("%r is not an Instant Translate configuration key" % (key,))
-        self.key = key
-
-    def __get__(self, plugin, pluginType=None):
-        if plugin is None:
-            return self
-        return plugin.addonConf[self.key]
-
-    def __set__(self, plugin, value):
-        plugin.addonConf[self.key] = value
-
-
-# Define speakOnDemand parameter for all scripts needing it
-speakOnDemand = getSpeechOnDemandParameter()
-
-TRANSLATION_CACHE_SIZE = 100
-TranslationResult = namedtuple(
-    "TranslationResult", ("translation", "langTo", "detectedLanguage")
-)
-
-PROGRESS_BEEP_INTERVAL = 1
-PROGRESS_BEEP_PITCH = 500
-PROGRESS_BEEP_DURATION = 100
-
-TranslationProgress = namedtuple(
-    "TranslationProgress", ("done", "total", "remaining", "percent")
-)
-
-LayerCommand = namedtuple(
-    "LayerCommand", ("keys", "label", "scriptName", "description")
-)
-
-SCRIPT_PREFIX = "script_"
-
-
-def layerScript(key, description, label=None, **scriptKwargs):
-    keys = (key,) if isinstance(key, str) else tuple(key)
-    if not keys:
-        raise ValueError("A layer command needs at least one key")
-
-    def decorate(script):
-        script = scriptHandler.script(description=description, **scriptKwargs)(script)
-        script.layerKeys = keys
-        script.layerLabel = label or ", ".join(keys)
-        return script
-
-    return decorate
-
-
-def getLayerCommands(pluginType):
-    commands = {}
-    for pluginClass in reversed(pluginType.__mro__):
-        for name, member in vars(pluginClass).items():
-            keys = getattr(member, "layerKeys", None)
-            if keys is None or not name.startswith(SCRIPT_PREFIX):
-                continue
-            commands[name] = LayerCommand(
-                keys,
-                member.layerLabel,
-                name[len(SCRIPT_PREFIX) :],
-                member.__doc__ or "",
-            )
-    return list(commands.values())
-
-
-class ProgressBeeper:
-    def __init__(self, interval=PROGRESS_BEEP_INTERVAL):
-        self.interval = interval
-        self._lock = threading.Lock()
-        self._stopEvent = None
-
-    def start(self):
-        with self._lock:
-            if self._stopEvent is not None:
-                return
-            stopEvent = self._stopEvent = threading.Event()
-
-        def tick():
-            while not stopEvent.wait(self.interval):
-                beep(PROGRESS_BEEP_PITCH, PROGRESS_BEEP_DURATION)
-
-        threading.Thread(
-            target=tick, daemon=True, name="InstantTranslateProgressBeeper"
-        ).start()
-
-    def stop(self):
-        with self._lock:
-            stopEvent, self._stopEvent = self._stopEvent, None
-        if stopEvent is not None:
-            stopEvent.set()
-
-
-# Below toggle code came from Tyler Spivey's code, with enhancements by Joseph Lee.
-
-
-def finally_(func, final):
-    """Calls final after func, even if it fails."""
-
-    @wraps(func)
-    def new(*args, **kwargs):
-        try:
-            func(*args, **kwargs)
-        finally:
-            final()
-
-    return new
-
-
-# def detect_language(text):
-# 	response=urllib.urlopen("https://translate.yandex.net/api/v1.5/tr.json/detect?key=trnsl.1.1.20150410T053856Z.1c57628dc3007498.d36b0117d8315e9cab26f8e0302f6055af8132d7&"+urllib.urlencode({"text":text.encode('utf-8')})).read()
-# 	response=json.loads(response)
-# 	return response['lang']
-
-
-def messageWithLangDetection(msg):
-    autoLanguageSwitching = config.conf["speech"]["autoLanguageSwitching"]
-    if autoLanguageSwitching:
-        speechSequence = []
-        speechSequence.append(LangChangeCommand(msg["lang"]))
-        speechSequence.append(msg["text"])
-        speak(speechSequence)
-        braille.handler.message(msg["text"])
-    else:
-        ui.message(msg["text"])
+    return queue
 
 
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
@@ -228,15 +83,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         super().__init__(*args, **kwargs)
         if globalVars.appArgs.secure:
             return
-        config.conf.spec[addonName] = confspec
-        self.addonConf = config.conf[addonName]
+        config.conf.spec[SECTION] = confspec
+        self.addonConf = config.conf[SECTION]
         self.toggling = False
         self.lastTranslation = None
-        self._translationCache = OrderedDict()
-        self._translationCacheLock = threading.Lock()
-        self._activeTranslators = set()
-        self._activeTranslatorsLock = threading.Lock()
-        self._beeper = ProgressBeeper()
+        self.translations = TranslationManager()
         InstantTranslateSettingsPanel.addonConf = self.addonConf
         gui.settingsDialogs.NVDASettingsDialog.categoryClasses.append(
             InstantTranslateSettingsPanel
@@ -248,12 +99,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         languageCache.get()
 
     def getScript(self, gesture):
+        script = super().getScript(gesture)
         if not self.toggling:
-            return globalPluginHandler.GlobalPlugin.getScript(self, gesture)
-        script = globalPluginHandler.GlobalPlugin.getScript(self, gesture)
-        if not script:
-            script = finally_(self.script_error, self.finish)
-        return finally_(script, self.finish)
+            return script
+        return finally_(script or self.script_error, self.finish)
 
     def finish(self):
         self.toggling = False
@@ -264,6 +113,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         tones.beep(120, 100)
 
     @scriptHandler.script(
+        # Translators: Description of the command opening the Instant Translate layer, presented in input help mode.
         description=_(
             "Instant Translate layer commands. Then press h to list available commands."
         )
@@ -274,27 +124,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if self.toggling:
             self.script_error(gesture)
             return
-        self.bindGestures(self.getLayerGestures())
+        self.bindGestures(getLayerGestures(type(self)))
         self.toggling = True
         tones.beep(100, 10)
 
-    def getLayerGestures(self):
-        return {
-            "kb:%s" % key: command.scriptName
-            for command in getLayerCommands(type(self))
-            for key in command.keys
-        }
-
-    def getLayerHelp(self):
-        items = "".join(
-            "<li><strong>%s</strong>: %s</li>"
-            % (escape(command.label), escape(command.description))
-            for command in getLayerCommands(type(self))
-        )
-        return "<ul>%s</ul>" % items
-
     def terminate(self):
-        self.stopTranslations()
+        self.translations.stopAll()
         gui.settingsDialogs.NVDASettingsDialog.categoryClasses.remove(
             InstantTranslateSettingsPanel
         )
@@ -304,184 +139,86 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         "shift+t",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Translates the clipboard text from one language to another."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_translateClipboardText(self, gesture):
         try:
             text = api.getClipData()
-        except Exception:
-            text = None
-        if not text or not isinstance(text, str) or text.isspace():
+        except OSError:
+            text = ""
+        if not text or text.isspace():
             # Translators: message presented when user presses the shortcut key for translating clipboard text but the clipboard is empty.
             ui.message(_("There is no text on the clipboard"))
         else:
-            self.translate(text, self.lang_from, self.lang_to)
+            self.translate(text)
 
     def getSelectedText(self):
         obj = api.getCaretObject()
         try:
             info = obj.makeTextInfo(textInfos.POSITION_SELECTION)
-            if info or not info.isCollapsed:
-                return info.text
         except (RuntimeError, NotImplementedError):
             return None
+        return None if info.isCollapsed else info.text
 
     @layerScript(
         "t",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Translates the selected text from one language to another."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_translateSelection(self, gesture):
+        text = self.getSelectedTextOrReport()
+        if text:
+            self.translate(text)
+
+    def getSelectedTextOrReport(self):
         text = self.getSelectedText()
         if not text:
             # Translators: user has pressed the shortcut key for translating selected text, but no text was actually selected.
             ui.message(_("no selection"))
-            return
-        self.translate(text, self.lang_from, self.lang_to)
+        return text
 
-    def translate(self, text, langFrom, langTo):
+    def swapLanguageFor(self, langFrom):
+        return self.lang_swap if langFrom == "auto" and self.autoSwap else None
+
+    def makeRequest(self, text, langFrom, langTo, langSwap=None):
         if self.replaceUnderscores:
             text = text.replace("_", " ")
-        if langFrom == "auto" and self.autoSwap:
-            langSwap = self.lang_swap
-        else:
-            langSwap = None
-        key = (self.provider, text, langFrom, langTo, langSwap)
-        cached = self.cacheLookup(key)
-        if cached is not None:
-            self.announceTranslation(cached)
-            return
-        if self.announceStart:
+        return TranslationRequest(self.provider, text, langFrom, langTo, langSwap)
+
+    def translate(self, text):
+        request = self.makeRequest(
+            text, self.lang_from, self.lang_to, self.swapLanguageFor(self.lang_from)
+        )
+        translator = self.translations.translate(
+            request,
+            onMainThread(self.announceTranslation),
+            onMainThread(self.translationFailed),
+            beep=self.progressBeeps,
+        )
+        if translator is not None and self.announceStart:
             # Translators: message presented when a translation has been requested and its result is
             # awaited, unless the corresponding setting has been unchecked.
             ui.message(_("Translation started, please wait"))
-        self.startTranslator(
-            self.translatorClass(
-                langFrom,
-                langTo,
-                text,
-                langSwap,
-                onSuccess=lambda translator: self.translationSucceeded(key, translator),
-                onError=self.translationFailed,
-            )
-        )
-
-    def translationSucceeded(self, key, translator):
-        result = TranslationResult(
-            translator.translation, translator.langTo, translator.detectedLanguage
-        )
-        self.cacheStore(key, result)
-        self.announceTranslation(result)
 
     def translationFailed(self, translator):
-        # Translators: message presented when the translation service could not be reached.
-        queueHandler.queueFunction(
-            queueHandler.eventQueue, ui.message, _("Translation failed")
+        executeWithSpeakOnDemand(
+            ui.message,
+            # Translators: message presented when the translation service could not be reached.
+            _("Translation failed"),
         )
 
     def announceTranslation(self, result):
         self.lastTranslation = result.translation
-        msgTranslation = {"text": result.translation, "lang": result.langTo}
-        queueHandler.queueFunction(
-            queueHandler.eventQueue,
-            lambda: executeWithSpeakOnDemand(messageWithLangDetection, msgTranslation),
-        )
+        executeWithSpeakOnDemand(announce, result.translation, result.langTo)
         self.copyResult(result.translation)
 
-    def translateAndCache(self, text, langFrom, langTo, langSwap=None):
-        if langFrom != "auto" and langSwap is not None:
-            raise RuntimeError(
-                "Unexpected arguments: langFrom={}, langTo={}, langSwap={}, text={}".format(
-                    langFrom, langTo, langSwap, text
-                )
-            )
-        # useful for yandex, that doesn't support auto option
-        # 		if langFrom == "auto":
-        # 			langFrom = detect_language(text)
-        key = (self.provider, text, langFrom, langTo, langSwap)
-        cached = self.cacheLookup(key)
-        if cached is not None:
-            return cached
-        myTranslator = self.startTranslator(
-            self.translatorClass(langFrom, langTo, text, langSwap)
-        )
-        myTranslator.join()
-        if myTranslator.shouldStop:
-            raise RuntimeError("Translation stopped")
-        if myTranslator.error:
-            if not self.autoTranslate:
-                queueHandler.queueFunction(
-                    queueHandler.eventQueue, ui.message, _("Translation failed")
-                )
-            raise RuntimeError("Translation failure")
-        result = TranslationResult(
-            myTranslator.translation, myTranslator.langTo, myTranslator.detectedLanguage
-        )
-        self.cacheStore(key, result)
-        return result
-
-    def startTranslator(self, translator):
-        translator.onFinished = self._translatorFinished
-        with self._activeTranslatorsLock:
-            self._activeTranslators.add(translator)
-            isFirst = len(self._activeTranslators) == 1
-        if isFirst and self.progressBeeps:
-            self._beeper.start()
-        translator.start()
-        return translator
-
-    def _translatorFinished(self, translator):
-        with self._activeTranslatorsLock:
-            self._activeTranslators.discard(translator)
-            wasLast = not self._activeTranslators
-        if wasLast:
-            self._beeper.stop()
-
-    def translationStatus(self):
-        with self._activeTranslatorsLock:
-            translators = list(self._activeTranslators)
-        if not translators:
-            return None
-        done = sum(translator.completedChunks for translator in translators)
-        total = sum(translator.totalChunks for translator in translators)
-        percent = 100 if not total else int(round(done * 100.0 / total))
-        return TranslationProgress(done, total, total - done, percent)
-
-    def stopTranslations(self):
-        with self._activeTranslatorsLock:
-            translators = list(self._activeTranslators)
-        for translator in translators:
-            translator.stop()
-        return len(translators)
-
-    def cacheLookup(self, key):
-        with self._translationCacheLock:
-            result = self._translationCache.get(key)
-            if result is not None:
-                self._translationCache.move_to_end(key)
-            return result
-
-    def cacheStore(self, key, result):
-        with self._translationCacheLock:
-            self._translationCache[key] = result
-            while len(self._translationCache) > TRANSLATION_CACHE_SIZE:
-                self._translationCache.popitem(last=False)
-
-    def clearTranslationCache(self):
-        with self._translationCacheLock:
-            count = len(self._translationCache)
-            self._translationCache.clear()
-            return count
-
     def copyResult(self, translation, ignoreSetting=False):
-        if ignoreSetting:
-            api.copyToClip(translation)
-        elif self.copyTranslation:
+        if ignoreSetting or self.copyTranslation:
             api.copyToClip(translation)
 
-    def swapLanguages(self, langFrom, langTo):
-        self.lang_from, self.lang_to = langTo, langFrom
+    def setLanguages(self, langFrom, langTo):
+        self.lang_from, self.lang_to = langFrom, langTo
 
     @layerScript(
         "s",
@@ -490,27 +227,21 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     )
     def script_swapLanguages(self, gesture):
         if self.lang_from == "auto":
-            self.swapLanguages(self.lang_swap, self.lang_to)
+            self.setLanguages(self.lang_to, self.lang_swap)
             self.isAutoSwapped = True
         elif self.isAutoSwapped and self.lang_to == self.lang_swap:
-            self.swapLanguages(self.lang_from, "auto")
+            self.setLanguages("auto", self.lang_from)
             self.isAutoSwapped = False
         else:
-            self.swapLanguages(self.lang_from, self.lang_to)
+            self.setLanguages(self.lang_to, self.lang_from)
         # Translators: message presented to announce that the source and target languages have been swapped.
         ui.message(_("Languages swapped"))
         self.announceLanguages()
-        self.translateSelectionUnlessOnDemand(gesture)
+        self.translateSelectionUnlessOnDemand()
 
-    def translateSelectionUnlessOnDemand(self, gesture):
-        try:
-            # NVDA 2024.1+
-            shouldTranslate = speech.getState().speechMode != speech.SpeechMode.onDemand
-        except AttributeError:
-            # NVDA <= 2023.3
-            shouldTranslate = True
-        if shouldTranslate:
-            self.script_translateSelection(gesture)
+    def translateSelectionUnlessOnDemand(self):
+        if not isSpeechModeOnDemand():
+            self.script_translateSelection(None)
 
     def announceLanguages(self):
         ui.message(
@@ -520,10 +251,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 lang2=getLanguageName(self.lang_to, short=True),
             )
         )
-
-    @property
-    def translatorClass(self):
-        return getProvider(self.provider)
 
     @property
     def languagePairs(self):
@@ -538,16 +265,16 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             )
             return
         pair = pairs[slot]
-        self.lang_from, self.lang_to = pair.langFrom, pair.langTo
+        self.setLanguages(pair.langFrom, pair.langTo)
         self.isAutoSwapped = False
         self.announceLanguages()
-        self.translateSelectionUnlessOnDemand(gesture)
+        self.translateSelectionUnlessOnDemand()
 
     @layerScript(
         "n",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Switches to the next translation service."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_nextProvider(self, gesture):
         self.provider = nextProvider(self.provider)
@@ -557,7 +284,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         ui.message(
             # Translators: message presented when switching to another translation service.
             _("Using service: {provider}").format(
-                provider=self.translatorClass.providerName
+                provider=getProvider(self.provider).providerName
             )
         )
 
@@ -565,7 +292,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         "a",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Announces the current source and target languages."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_announceLanguages(self, gesture):
         self.announceLanguages()
@@ -588,82 +315,62 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         "i",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Identifies the language of the selected text."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_identifyLanguage(self, gesture):
-        text = self.getSelectedText()
+        text = self.getSelectedTextOrReport()
         if not text:
-            # Translators: user has pressed the shortcut key for translating selected text, but no text was actually selected.
-            ui.message(_("no selection"))
             return
+        # Translators: message presented while the language of the selected text is being identified.
         ui.message(_("Language is..."))
-        self.startTranslator(
-            self.translatorClass(
-                "auto",
-                self.lang_to,
-                text,
-                onSuccess=self.languageIdentified,
-                onError=self.translationFailed,
-            )
+        self.translations.translate(
+            self.makeRequest(text, "auto", self.lang_to),
+            onMainThread(self.languageIdentified),
+            onMainThread(self.translationFailed),
+            beep=self.progressBeeps,
         )
 
-    def languageIdentified(self, translator):
-        language = translator.detectedLanguage
+    def languageIdentified(self, result):
+        language = result.detectedLanguage
         if not language:
-            self.translationFailed(translator)
+            self.translationFailed(None)
             return
-        queueHandler.queueFunction(
-            queueHandler.eventQueue,
-            executeWithSpeakOnDemand,
-            ui.message,
-            getLanguageName(language),
-        )
+        executeWithSpeakOnDemand(ui.message, getLanguageName(language))
 
     def _localSpeak(self, sequence, *args, **kwargs):
-        text_items = [x for x in sequence if isinstance(x, str)]
-        self.lastSpokenText = speechViewer.SPEECH_ITEM_SEPARATOR.join(text_items)
-        if self.autoTranslate and text_items:
-            text_to_translate = self.lastSpokenText
-            if self.replaceUnderscores:
-                text_to_translate = text_to_translate.replace("_", " ")
-            # Perform translation synchronously
-            try:
-                result = self.translateAndCache(
-                    text_to_translate, self.lang_from, self.lang_to
-                )
-                translated_text = result.translation
-                # Create a new sequence with the translated text
-                new_sequence = []
-                if config.conf["speech"]["autoLanguageSwitching"]:
-                    new_sequence.append(LangChangeCommand(result.langTo))
-                new_sequence.append(translated_text)
-                self._speak(new_sequence, *args, **kwargs)
-                # Optionally, copy the result
-                self.copyResult(translated_text)
-            except RuntimeError:
-                # If translation fails, speak the original sequence
-                self._speak(sequence, *args, **kwargs)
-        else:
+        textItems = [item for item in sequence if isinstance(item, str)]
+        self.lastSpokenText = speechViewer.SPEECH_ITEM_SEPARATOR.join(textItems)
+        if not (self.autoTranslate and textItems):
             self._speak(sequence, *args, **kwargs)
+            return
+        result = self.translations.translateAndWait(
+            self.makeRequest(self.lastSpokenText, self.lang_from, self.lang_to),
+            beep=self.progressBeeps,
+        )
+        if result is None:
+            self._speak(sequence, *args, **kwargs)
+            return
+        self._speak(speechSequence(result.translation, result.langTo), *args, **kwargs)
+        self.copyResult(result.translation)
 
     @layerScript(
         "l",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Translates the last spoken text."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_translateLastSpokenText(self, gesture):
         if self.lastSpokenText:
-            self.translate(self.lastSpokenText, self.lang_from, self.lang_to)
+            self.translate(self.lastSpokenText)
 
     @layerScript(
         "p",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Announces how far the translation in progress has got."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_translationStatus(self, gesture):
-        progress = self.translationStatus()
+        progress = self.translations.progress()
         if progress is None:
             # Translators: message presented when the user asks about a translation, but none is running.
             ui.message(_("No translation in progress"))
@@ -685,10 +392,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         "x",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Stops the translations in progress."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_stopTranslation(self, gesture):
-        if self.stopTranslations():
+        if self.translations.stopAll():
             # Translators: message presented to announce that the translations in progress were cancelled.
             ui.message(_("Translation stopped"))
         else:
@@ -699,10 +406,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         "r",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Clears the cache of recent translations."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_clearTranslationCache(self, gesture):
-        self.clearTranslationCache()
+        self.translations.clearCache()
         # Translators: message presented to announce that the cache of recent translations has been emptied.
         ui.message(_("Translation cache cleared"))
 
@@ -710,11 +417,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         "h",
         # Translators: Description of a layer command, presented in input help mode and in the command list.
         description=_("Announces all available layer commands."),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )
     def script_displayHelp(self, gesture):
         ui.browseableMessage(
-            self.getLayerHelp(),
+            getLayerHelp(type(self)),
             # Translators: title of the window listing the commands of the add-on.
             _("Instant Translate commands"),
             isHtml=True,
@@ -726,17 +433,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         description=_("Opens the Instant Translate settings dialog."),
     )
     def script_showSettings(self, gesture):
-        try:
-            # NVDA version >= 2023.2
-            popupSettingsDialog = gui.mainFrame.popupSettingsDialog
-        except AttributeError:
-            # NVDA version < 2023.2
-            popupSettingsDialog = gui.mainFrame._popupSettingsDialog
-        wx.CallAfter(
-            popupSettingsDialog,
-            gui.settingsDialogs.NVDASettingsDialog,
-            InstantTranslateSettingsPanel,
-        )
+        wx.CallAfter(popupSettingsDialog, InstantTranslateSettingsPanel)
 
     @layerScript(
         "v",
@@ -769,7 +466,7 @@ def makeLanguagePairScript(slot):
         description=_(
             "Switches to the language pair {number} configured in the settings."
         ).format(number=slot + 1),
-        **speakOnDemand,
+        **SPEAK_ON_DEMAND,
     )(script)
 
 

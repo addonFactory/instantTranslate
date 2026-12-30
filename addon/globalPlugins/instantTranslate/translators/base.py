@@ -2,6 +2,7 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
+from bisect import bisect_right
 import json
 import os
 import re
@@ -43,23 +44,29 @@ def splitChunks(text, chunkSize, measure=len):
     def sizeOf(start, end):
         return sizes[end] - sizes[start]
 
-    def emit(start, end):
-        while start < end:
-            stop = start + 1
-            while stop < end and sizeOf(start, stop + 1) <= chunkSize:
-                stop += 1
+    def cutBySize(start, end):
+        while sizeOf(start, end) > chunkSize:
+            stop = max(start + 1, bisect_right(sizes, sizes[start] + chunkSize) - 1)
             yield text[start:stop]
             start = stop
 
-    pos = potentialPos = 0
-    for splitMark in SPLIT_PATTERN.finditer(text):
-        if sizeOf(pos, splitMark.start() + 1) < chunkSize:
-            potentialPos = splitMark.start()
+    breaks = [mark.end() for mark in SPLIT_PATTERN.finditer(text)]
+    breaks.append(len(text))
+    start = 0
+    lastFit = None
+    for breakPos in breaks:
+        if sizeOf(start, breakPos) <= chunkSize:
+            lastFit = breakPos
             continue
-        yield from emit(pos, potentialPos + 1)
-        pos = potentialPos + 1
-        potentialPos = splitMark.start()
-    yield from emit(pos, len(text))
+        if lastFit is not None and lastFit > start:
+            yield text[start:lastFit]
+            start = lastFit
+        for chunk in cutBySize(start, breakPos):
+            yield chunk
+            start += len(chunk)
+        lastFit = breakPos
+    if start < len(text):
+        yield text[start:]
 
 
 def normalizeLineEndings(text):
@@ -229,16 +236,6 @@ class BaseTranslator(threading.Thread):
     @property
     def totalChunks(self):
         return len(self.chunks)
-
-    @property
-    def remainingChunks(self):
-        return self.totalChunks - self.completedChunks
-
-    @property
-    def percentDone(self):
-        if not self.totalChunks:
-            return 100
-        return int(round(self.completedChunks * 100.0 / self.totalChunks))
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
