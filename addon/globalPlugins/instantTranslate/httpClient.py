@@ -2,165 +2,153 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-import json as jsonLib
+from base64 import b64encode
+from contextlib import contextmanager, suppress
+from http.client import HTTPConnection, HTTPSConnection
+import json
 import socket
 import threading
-from urllib.parse import urlencode
-import urllib.request as urllibRequest
+from urllib.error import HTTPError, URLError
+from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
+from urllib.request import getproxies, proxy_bypass
 
 USER_AGENT = "Mozilla/5.0"
-DEFAULT_TIMEOUT = 15
+TIMEOUT = 15
+MAX_IDLE_CONNECTIONS = 2
+CONNECTIONS = {"http": HTTPConnection, "https": HTTPSConnection}
+STALE_ERRORS = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
 
 
 class Cancelled(Exception):
     pass
 
 
-class SessionClosed(Cancelled):
-    pass
+def abort(connection):
+    sock = connection.sock
+    if sock is None:
+        return
+    with suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+    with suppress(OSError):
+        socket.close(sock.detach())
 
 
-class RequestAborted(Cancelled):
-    pass
+class Cancellation(threading.Event):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._connections = set()
 
+    def set(self):
+        with self._lock:
+            super().set()
+            connections = list(self._connections)
+        for connection in connections:
+            abort(connection)
 
-def buildUrl(url, params=None):
-    if not params:
-        return url
-    return f"{url}?{urlencode(params)}"
-
-
-class Response:
-    def __init__(self, raw, onClose=None):
-        self._raw = raw
-        self._onClose = onClose
-        self._aborted = False
-
-    @property
-    def status(self):
-        return self._raw.status
-
-    @property
-    def headers(self):
-        return self._raw.headers
-
-    def read(self):
+    @contextmanager
+    def watching(self, connection):
+        with self._lock:
+            self._connections.add(connection)
         try:
-            with self:
-                return self._raw.read()
-        except Exception:
-            if self._aborted:
-                raise RequestAborted("The request was aborted") from None
-            raise
-
-    def text(self, encoding="utf-8"):
-        return self.read().decode(encoding)
-
-    def json(self):
-        return jsonLib.loads(self.text())
-
-    def close(self):
-        try:
-            self._raw.close()
+            if not self.is_set() and connection.sock is None:
+                connection.connect()
+            if self.is_set():
+                raise Cancelled
+            yield
         finally:
-            onClose, self._onClose = self._onClose, None
-            if onClose is not None:
-                onClose(self)
+            with self._lock:
+                self._connections.discard(connection)
 
-    def abort(self):
-        self._aborted = True
-        rawSocket = getattr(getattr(self._raw, "fp", None), "raw", None)
-        rawSocket = getattr(rawSocket, "_sock", None)
-        if rawSocket is not None:
-            try:
-                rawSocket.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-        self.close()
 
-    def __enter__(self):
-        return self
+def proxyAuthorization(proxy):
+    if proxy.username is None:
+        return {}
+    credentials = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}"
+    return {"Proxy-Authorization": f"Basic {b64encode(credentials.encode()).decode()}"}
 
-    def __exit__(self, *excInfo):
-        self.close()
+
+def openConnection(scheme, host, port):
+    connectionClass = CONNECTIONS[scheme]
+    proxyUrl = None if proxy_bypass(host) else getproxies().get(scheme)
+    if not proxyUrl:
+        return connectionClass(host, port, timeout=TIMEOUT)
+    proxy = urlsplit(proxyUrl if "://" in proxyUrl else f"http://{proxyUrl}")
+    connection = connectionClass(proxy.hostname, proxy.port or 80, timeout=TIMEOUT)
+    connection.set_tunnel(host, port, proxyAuthorization(proxy))
+    return connection
 
 
 class Session:
-    def __init__(self, headers=None, timeout=DEFAULT_TIMEOUT):
-        self.headers = {"User-agent": USER_AGENT}
-        if headers:
-            self.headers.update(headers)
-        self.timeout = timeout
+    def __init__(self):
         self._lock = threading.Lock()
-        self._response = None
-        self._closed = False
+        self._idle = {}
 
-    @property
-    def closed(self):
+    def fetchJson(
+        self, url, params=None, headers=None, body=None, form=None, cancellation=None
+    ):
+        if params:
+            url = f"{url}?{urlencode(params)}"
+        headers = {"User-Agent": USER_AGENT, **(headers or {})}
+        data = None
+        if form is not None:
+            data = urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        response, answer = self._send(
+            url, "GET" if data is None else "POST", data, headers, cancellation
+        )
+        if not 200 <= response.status < 300:
+            raise HTTPError(
+                url, response.status, response.reason, response.headers, None
+            )
+        return json.loads(answer)
+
+    def _send(self, url, method, data, headers, cancellation):
+        cancellation = cancellation or Cancellation()
+        parts = urlsplit(url)
+        origin = (parts.scheme, parts.hostname, parts.port)
+        target = urlunsplit(("", "", parts.path or "/", parts.query, ""))
+        while True:
+            connection, isReused = self._take(origin)
+            try:
+                with cancellation.watching(connection):
+                    connection.request(method, target, data, headers)
+                    response = connection.getresponse()
+                    answer = response.read()
+            except BaseException as error:
+                connection.close()
+                if cancellation.is_set():
+                    raise Cancelled from error
+                if isReused and isinstance(error, STALE_ERRORS):
+                    continue
+                if isinstance(error, OSError):
+                    raise URLError(error) from error
+                raise
+            self._keep(origin, connection, response)
+            return response, answer
+
+    def _take(self, origin):
         with self._lock:
-            return self._closed
+            idle = self._idle.get(origin)
+            if idle:
+                return idle.pop(), True
+        return openConnection(*origin), False
 
-    def get(self, url, params=None, headers=None, timeout=None):
-        return self.request(url, params=params, headers=headers, timeout=timeout)
-
-    def post(self, url, json=None, params=None, headers=None, timeout=None):
-        body = None if json is None else jsonLib.dumps(json).encode("utf-8")
-        allHeaders = {"Content-Type": "application/json"}
-        if headers:
-            allHeaders.update(headers)
-        return self.request(
-            url, data=body, params=params, headers=allHeaders, timeout=timeout
-        )
-
-    def request(self, url, data=None, params=None, headers=None, timeout=None):
-        allHeaders = dict(self.headers)
-        if headers:
-            allHeaders.update(headers)
-        request = urllibRequest.Request(
-            buildUrl(url, params), data=data, headers=allHeaders
-        )
-        self._raiseIfClosed()
-        raw = urllibRequest.urlopen(
-            request, timeout=self.timeout if timeout is None else timeout
-        )
-        response = Response(raw, onClose=self._forget)
-        with self._lock:
-            if not self._closed:
-                self._response = response
-                return response
-        response.abort()
-        raise SessionClosed("The session was closed while the request was in flight")
+    def _keep(self, origin, connection, response):
+        if not response.will_close:
+            with self._lock:
+                idle = self._idle.setdefault(origin, [])
+                if len(idle) < MAX_IDLE_CONNECTIONS:
+                    idle.append(connection)
+                    return
+        connection.close()
 
     def close(self):
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            response = self._response
-            self._response = None
-        if response is not None:
-            response.abort()
-
-    def _raiseIfClosed(self):
-        with self._lock:
-            if self._closed:
-                raise SessionClosed("The session is closed")
-
-    def _forget(self, response):
-        with self._lock:
-            if self._response is response:
-                self._response = None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *excInfo):
-        self.close()
-
-
-def get(url, params=None, headers=None, timeout=DEFAULT_TIMEOUT):
-    return Session(timeout=timeout).get(url, params=params, headers=headers)
-
-
-def post(url, json=None, params=None, headers=None, timeout=DEFAULT_TIMEOUT):
-    return Session(timeout=timeout).post(url, json=json, params=params, headers=headers)
+            idle, self._idle = self._idle, {}
+        for connections in idle.values():
+            for connection in connections:
+                connection.close()

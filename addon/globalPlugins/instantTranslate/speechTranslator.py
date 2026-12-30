@@ -10,6 +10,7 @@ import controlTypes
 from speechViewer import SPEECH_ITEM_SEPARATOR
 
 from .output import speechSequence
+from .languageMapping import isSameLanguage
 
 
 def nvdaControlWords():
@@ -45,10 +46,6 @@ def replaceTranslated(sequence, isTranslated, replacement):
             continue
         result.append(item)
     return result
-
-
-def isSameLanguage(code, otherCode):
-    return code.split("-")[0].lower() == otherCode.split("-")[0].lower()
 
 
 class SpeechTranslator:
@@ -106,6 +103,10 @@ class SpeechTranslator:
 
     def _translate(self, sequence, text, args, kwargs):
         self.cancel()
+        request = self._makeRequest(text)
+        if request is None:
+            self._speak(sequence, *args, **kwargs)
+            return
         generation = self._generation
 
         def isCurrent():
@@ -133,7 +134,7 @@ class SpeechTranslator:
             self._speak(sequence, *args, **kwargs)
 
         translator = self._translations.translate(
-            self._makeRequest(text),
+            request,
             self._dispatch(succeeded),
             self._dispatch(failed),
             beep=False,

@@ -14,7 +14,6 @@ import globalPluginHandler
 import globalVars
 import inputCore
 import gui
-import queueHandler
 import scriptHandler
 import textInfos
 import tones
@@ -35,18 +34,21 @@ from .addonConfig import (
 from .settingsPanel import InstantTranslateSettingsPanel
 from .languagePairs import MAX_PAIRS, PAIR_KEYS, parsePairs
 from .languageNames import AUTO, getLanguageName
+from .languageMapping import SOURCE, TARGET, providerCode, unsupportedLanguages
 from .layer import finally_, getLayerHelp, layerGestures, layerScript
 from .output import (
     Translation,
     announce,
     executeWithSpeakOnDemand,
     isSpeechModeOnDemand,
+    onMainThread,
     translationHtml,
 )
 from .recentLanguages import remember
 from .speechTranslator import SpeechTranslator, nvdaControlWords
 from .textSources import objectText, selectedText, textAtCaret, unitText
-from .providers import getProvider, nextProvider
+from .providers import PROVIDERS, getProvider, nextProvider
+from .serviceSettings import requestOptions, serviceSpecs
 from .translationErrors import errorMessage
 from .translationManager import TranslationManager, TranslationRequest
 from .translators.google import languageCache
@@ -79,14 +81,6 @@ def gestureDisplayName(identifier):
     return name
 
 
-def onMainThread(function):
-
-    def queue(*args):
-        queueHandler.queueFunction(queueHandler.eventQueue, function, *args)
-
-    return queue
-
-
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     scriptCategory = _addonSummary
 
@@ -111,7 +105,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if globalVars.appArgs.secure:
             self.clearGestureBindings()
             return
-        config.conf.spec[SECTION] = confspec
+        config.conf.spec[SECTION] = {**confspec, **serviceSpecs(PROVIDERS.values())}
         migrateProfiles(config.conf.profiles)
         config.post_configProfileSwitch.register(self.onConfigProfileSwitch)
         self.addonConf = config.conf[SECTION]
@@ -136,6 +130,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         speech.speak = self.speechTranslator.speak
         speechCanceled.register(self.speechTranslator.cancel)
         languageCache.get()
+        self.refreshProviderLanguages()
+
+    def refreshProviderLanguages(self):
+        cache = getProvider(self.provider).languageCache
+        if cache is not None:
+            cache.get()
 
     def message(self, text):
         with self.speechTranslator.paused():
@@ -269,9 +269,21 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         return self.swapLanguage if langFrom == AUTO and self.autoSwap else None
 
     def makeRequest(self, text, langFrom, langTo, langSwap=None):
+        provider = getProvider(self.provider)
+        if unsupportedLanguages(provider, langFrom, langTo):
+            return None
+        if langSwap is not None and unsupportedLanguages(provider, AUTO, langSwap):
+            langSwap = None
         if self.replaceUnderscores:
             text = text.replace("_", " ")
-        return TranslationRequest(self.provider, text, langFrom, langTo, langSwap)
+        return TranslationRequest(
+            self.provider,
+            text,
+            providerCode(provider, langFrom, SOURCE),
+            providerCode(provider, langTo, TARGET),
+            None if langSwap is None else providerCode(provider, langSwap, TARGET),
+            requestOptions(provider, self.addonConf),
+        )
 
     def translate(self, text):
         request = self.makeRequest(
@@ -280,6 +292,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self.targetLanguage,
             self.swapLanguageFor(self.sourceLanguage),
         )
+        if request is None:
+            self.announceUnsupported(self.sourceLanguage, self.targetLanguage)
+            return
         translator = self.translations.translate(
             request,
             onMainThread(
@@ -370,6 +385,19 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 lang2=getLanguageName(self.targetLanguage, short=True),
             )
         )
+        self.announceUnsupported()
+
+    def announceUnsupported(self, langFrom=None, langTo=None):
+        provider = getProvider(self.provider)
+        langFrom = langFrom or self.sourceLanguage
+        langTo = langTo or self.targetLanguage
+        for code in unsupportedLanguages(provider, langFrom, langTo):
+            self.message(
+                # Translators: message presented when the translation service lists no language chosen in the settings. {provider} is the name of the service, {language} the name of the language.
+                _("{provider} does not support {language}").format(
+                    provider=provider.providerName, language=getLanguageName(code)
+                )
+            )
 
     def useLanguagePair(self, slot):
         pairs = parsePairs(self.languagePairs)
@@ -393,6 +421,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     )
     def script_nextProvider(self, gesture):
         self.provider = nextProvider(self.provider)
+        self.refreshProviderLanguages()
         self.announceProvider()
 
     def announceProvider(self):
@@ -402,6 +431,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 provider=getProvider(self.provider).providerName
             )
         )
+        self.announceUnsupported()
 
     @layerScript(
         "a",
@@ -450,10 +480,16 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         text = self.getTextAtCaret()
         if not self.reportIfNoText(text):
             return
+        request = self.makeRequest(
+            text[:IDENTIFY_SAMPLE_LENGTH], AUTO, self.targetLanguage
+        )
+        if request is None:
+            self.announceUnsupported(AUTO, self.targetLanguage)
+            return
         # Translators: message presented while the language of the text is being identified.
         self.message(_("Language is..."))
         self.translations.translate(
-            self.makeRequest(text[:IDENTIFY_SAMPLE_LENGTH], AUTO, self.targetLanguage),
+            request,
             onMainThread(self.languageIdentified),
             onMainThread(self.translationFailed),
             beep=self.progressBeeps,

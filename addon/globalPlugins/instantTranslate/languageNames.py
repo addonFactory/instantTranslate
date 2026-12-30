@@ -8,64 +8,41 @@
 
 from locale import strxfrm
 
-import languageHandler
-from logHandler import log
 import addonHandler
+import languageHandler
 
 from .translators.google import languageCache
 
 addonHandler.initTranslation()
 
+AUTO = "auto"
 
-def getLanguageDescription(code, short=False):
-    """Return a description for the language code passed as parameter. The first found code is returned.
-    The check order is the following:
-    - the code in the forced codes list, i.e. codes for which NVDA/Windows do not return a satisfactory description
-    - the code is in NVDA/Windows language description
-    - the code in the list of needed codes, i.e. codes not available in some versions of Windows
-    If all these checks fail, return the code.
-    If short is True, returns a more compact description for the "auto" special code.
-    """
-    if short and code == "auto":
-        # Translators: A short description for "Automatically detect language" language choice, reported when
-        # the user requests or swaps the current configuration.
-        return _("Automatic")
-    if code in forced_codes:
-        return forced_codes[code]
-    res = languageHandler.getLanguageDescription(code)
-    if res is not None:
-        return res
-    if code in needed_codes:
-        return needed_codes[code]
-    return code
-
-
-forced_codes = {
+FORCED_NAMES = {
+    # Translators: An option to automatically detect source language for translation.
+    AUTO: _("Automatically detect language"),
     # Translators: The name of a language supported by this add-on.
     "ckb": _("Kurdish (Sorani)"),
 }
 
-needed_codes = {
-    # Translators: An option to automatically detect source language for translation.
-    "auto": _("Automatically detect language"),
+ADDON_NAMES = {
     # Translators: The name of a language supported by this add-on.
-    "ak": _("Twi (Akan)"),  # Missing, tested on Windows 10 22H2
+    "ak": _("Twi (Akan)"),
     # Translators: The name of a language supported by this add-on.
-    "ay": _("Aymara"),  # Missing, tested on Windows 10 22H2
+    "ay": _("Aymara"),
     # Translators: The name of a language supported by this add-on.
-    "bho": _("Bhojpuri"),  # Missing, tested on Windows 10 22H2
+    "bho": _("Bhojpuri"),
     # Translators: The name of a language supported by this add-on.
-    "bm": _("Bambara"),  # Missing, tested on Windows 10 22H2
+    "bm": _("Bambara"),
     # Translators: The name of a language supported by this add-on.
     "ceb": _("Cebuano"),
     # Translators: The name of a language supported by this add-on.
-    "doi": _("Dogri"),  # Missing, tested on Windows 10 22H2
+    "doi": _("Dogri"),
     # Translators: The name of a language supported by this add-on.
-    "ee": _("Ewe"),  # Missing, tested on Windows 10 22H2
+    "ee": _("Ewe"),
     # Translators: The name of a language supported by this add-on.
     "eo": _("Esperanto"),
     # Translators: The name of a language supported by this add-on.
-    "gom": _("Konkani"),  # Missing, tested on Windows 10 22H2
+    "gom": _("Konkani"),
     # Translators: The name of a language supported by this add-on.
     "haw": _("Hawaiian"),
     # Translators: The name of a language supported by this add-on.
@@ -73,27 +50,27 @@ needed_codes = {
     # Translators: The name of a language supported by this add-on.
     "ht": _("Creole Haiti"),
     # Translators: The name of a language supported by this add-on.
-    "ilo": _("Ilocano"),  # Missing, tested on Windows 10 22H2
+    "ilo": _("Ilocano"),
     # Translators: The name of a language supported by this add-on.
     "jv": _("Javanese"),
     # Translators: The name of a language supported by this add-on.
-    "kri": _("Krio"),  # Missing, tested on Windows 10 22H2
+    "kri": _("Krio"),
     # Translators: The name of a language supported by this add-on.
     "ku": _("Kurdish"),
     # Translators: The name of a language supported by this add-on.
     "la": _("Latin"),
     # Translators: The name of a language supported by this add-on.
-    "lg": _("Luganda"),  # Missing, tested on Windows 10 22H2
+    "lg": _("Luganda"),
     # Translators: The name of a language supported by this add-on.
-    "ln": _("Lingala"),  # Missing, tested on Windows 10 22H2
+    "ln": _("Lingala"),
     # Translators: The name of a language supported by this add-on.
-    "lus": _("Mizo"),  # Missing, tested on Windows 10 22H2
+    "lus": _("Mizo"),
     # Translators: The name of a language supported by this add-on.
-    "mai": _("Maithili"),  # Missing, tested on Windows 10 22H2
+    "mai": _("Maithili"),
     # Translators: The name of a language supported by this add-on.
     "mg": _("Malagasy"),
     # Translators: The name of a language supported by this add-on.
-    "mni-Mtei": _("Meiteilon (Manipuri)"),  # Missing, tested on Windows 10 22H2
+    "mni-Mtei": _("Meiteilon (Manipuri)"),
     # Translators: The name of a language supported by this add-on.
     "my": _("Myanmar (Burmese)"),
     # Translators: The name of a language supported by this add-on.
@@ -116,190 +93,60 @@ needed_codes = {
     "yi": _("Yiddish"),
 }
 
-fallback_codes = [
-    "auto",
-    "af",
-    "ak",
-    "am",
-    "ar",
-    "as",
-    "ay",
-    "az",
-    "be",
-    "bg",
-    "bho",
-    "bm",
-    "bn",
-    "bs",
-    "ca",
-    "ceb",
-    "ckb",
-    "co",
-    "cs",
-    "cy",
-    "da",
-    "de",
-    "doi",
-    "dv",
-    "ee",
-    "el",
-    "en",
-    "eo",
-    "es",
-    "et",
-    "eu",
-    "fa",
-    "fi",
-    "fil",
-    "fr",
-    "fy",
-    "ga",
-    "gd",
-    "gl",
-    "gn",
-    "gom",
-    "gu",
-    "ha",
-    "haw",
-    "he",
-    "hi",
-    "hmn",
-    "hr",
-    "ht",
-    "hu",
-    "hy",
-    "id",
-    "ig",
-    "ilo",
-    "is",
-    "it",
-    "ja",
-    "jv",
-    "ka",
-    "kk",
-    "km",
-    "kn",
-    "ko",
-    "kri",
-    "ku",
-    "ky",
-    "la",
-    "lb",
-    "lg",
-    "ln",
-    "lo",
-    "lt",
-    "lus",
-    "lv",
-    "mai",
-    "mg",
-    "mi",
-    "mk",
-    "ml",
-    "mn",
-    "mni-Mtei",
-    "mr",
-    "ms",
-    "mt",
-    "my",
-    "ne",
-    "nl",
-    "no",
-    "nso",
-    "ny",
-    "om",
-    "or",
-    "pa",
-    "pl",
-    "ps",
-    "pt",
-    "qu",
-    "ro",
-    "ru",
-    "rw",
-    "sa",
-    "sd",
-    "si",
-    "sk",
-    "sl",
-    "sm",
-    "sn",
-    "so",
-    "sq",
-    "sr",
-    "st",
-    "su",
-    "sv",
-    "sw",
-    "ta",
-    "te",
-    "tg",
-    "th",
-    "ti",
-    "tk",
-    "tl",
-    "tr",
-    "ts",
-    "tt",
-    "ug",
-    "uk",
-    "ur",
-    "uz",
-    "vi",
-    "xh",
-    "yi",
-    "yo",
-    "zh-CN",
-    "zh-TW",
-    "zu",
-]
 
-AUTO = "auto"
-SOURCE_ONLY_CODES = frozenset([AUTO])
-TARGET_ONLY_CODES = frozenset(["zh-TW"])
+def getLanguageName(code, short=False, reportedName=None):
+    if short and code == AUTO:
+        # Translators: A short description for "Automatically detect language" language choice, reported when
+        # the user requests or swaps the current configuration.
+        return _("Automatic")
+    name = (
+        FORCED_NAMES.get(code)
+        or languageHandler.getLanguageDescription(code)
+        or ADDON_NAMES.get(code)
+        or reportedName
+    )
+    if name:
+        return name
+    languages = languageCache.get(refresh=False)
+    return languages["target"].get(code) or languages["source"].get(code) or code
 
 
-def getLanguages(kind, cache=None):
-    if kind not in ("source", "target"):
-        raise ValueError(f'kind has to be "source" or "target", got {kind!r}')
-    languages = cache.get() if cache is not None else None
-    codes = languages.get(kind) if languages else None
-    if not codes:
-        excluded = TARGET_ONLY_CODES if kind == "source" else SOURCE_ONLY_CODES
-        codes = {code: None for code in fallback_codes if code not in excluded}
+def _codesOf(kind, cache, refresh=True):
+    return (cache.get(refresh=refresh) or languageCache.get(refresh=False))[kind]
+
+
+def _ordered(kind, codes):
     languages = _byName(codes)
-    if kind == "source":
-        return _withAutoFirst(languages)
-    return languages
-
-
-def _withAutoFirst(languages):
+    if kind != "source":
+        return languages
     others = {name: code for name, code in languages.items() if code != AUTO}
-    return dict([(getLanguageDescription(AUTO), AUTO)] + list(others.items()))
+    return {getLanguageName(AUTO): AUTO, **others}
+
+
+def getLanguages(kind, cache):
+    return _ordered(kind, _codesOf(kind, cache))
+
+
+def getLanguagesOfAll(kind, caches):
+    codes = {}
+    for cache in caches:
+        for code, reportedName in _codesOf(kind, cache, refresh=False).items():
+            codes[code] = codes.get(code) or reportedName
+    return _ordered(kind, codes)
+
+
+def _regionalName(code, plainName):
+    name = languageHandler.getLanguageDescription(code.replace("-", "_", 1))
+    if name and name != plainName:
+        return name
+    return f"{plainName} ({code})"
 
 
 def _byName(codes):
     byName = {}
-    for code, reportedName in codes.items():
-        name = getLanguageDescription(code)
-        if name == code and reportedName:
-            name = reportedName
-        if name in byName:
-            log.error(
-                f'Unable to add "{name}" (code "{code}"): this language name already exists for code "{byName[name]}".'
-            )
-            continue
-        byName[name] = code
+    for code in sorted(codes, key=lambda code: code.count("-")):
+        name = getLanguageName(code, reportedName=codes[code])
+        if name in byName and "-" in code:
+            name = _regionalName(code, name)
+        byName.setdefault(name, code)
     return dict(sorted(byName.items(), key=lambda item: strxfrm(item[0])))
-
-
-def getLanguageName(code, short=False):
-    name = getLanguageDescription(code, short=short)
-    if name != code:
-        return name
-    languages = languageCache.get(refresh=False) or {}
-    for kind in ("target", "source"):
-        reportedName = (languages.get(kind) or {}).get(code)
-        if reportedName:
-            return reportedName
-    return code

@@ -15,9 +15,10 @@ from gui.settingsDialogs import SettingsPanel
 from .addonConfig import OUTPUT_BOTH, OUTPUT_SPEECH, OUTPUT_WINDOW
 from .languageChoice import LanguageChoice
 from .languagePairs import MAX_PAIRS, LanguagePair, formatPairs, parsePairs, slotLabel
-from .languageNames import AUTO, getLanguages
+from .languageNames import AUTO, getLanguageName, getLanguages, getLanguagesOfAll
 from .providers import PROVIDERS, getProvider
 from .recentLanguages import remember, withRecentFirst
+from .serviceSettings import CHECKBOX, TEXT
 
 addonHandler.initTranslation()
 
@@ -34,12 +35,35 @@ def providerLanguages(providerId):
     return getLanguages("source", cache), getLanguages("target", cache)
 
 
-def addLanguageChoice(helper, label, languages, code):
-    choice = LanguageChoice(
-        helper.addLabeledControl(label, wx.Choice, choices=[]), languages
-    )
+def allServiceLanguages():
+    caches = [provider.languageCache for provider in PROVIDERS.values()]
+    return getLanguagesOfAll("source", caches), getLanguagesOfAll("target", caches)
+
+
+def addLanguageChoice(helper, label, languages, code, **options):
+    control = helper.addLabeledControl(label, wx.Choice, choices=[])
+    if options.get("describeKept") is not None:
+        options["hint"] = helper.addItem(wx.StaticText(control.GetParent(), label=""))
+    choice = LanguageChoice(control, languages, **options)
+    control.Bind(wx.EVT_CHOICE, choice.onChoice)
     choice.select(code)
     return choice
+
+
+def addServiceOption(parent, helper, option, value):
+    if option.kind == CHECKBOX:
+        control = helper.addItem(wx.CheckBox(parent, label=option.label))
+    elif option.kind == TEXT:
+        control = helper.addLabeledControl(option.label, wx.TextCtrl)
+    else:
+        raise ValueError(f"{option.key}: unknown option kind {option.kind!r}")
+    control.SetValue(value)
+    return control
+
+
+def serviceOptionValue(option, control):
+    value = control.GetValue()
+    return value.strip() if option.kind == TEXT else value
 
 
 def addGroup(parent, helper, label):
@@ -146,14 +170,18 @@ class InstantTranslateSettingsPanel(SettingsPanel):
             _("Source language:"),
             self.sourceLanguages(),
             self.addonConf["sourceLanguage"],
+            describeKept=self.describeKeptLanguage,
+            onHintChanged=self.updateLayout,
+            onChange=self.updateSwapControls,
         )
-        self.sourceChoice.control.Bind(wx.EVT_CHOICE, self.onSourceSelect)
         self.targetChoice = addLanguageChoice(
             languagesHelper,
             # Translators: A setting in addon settings dialog.
             _("Target language:"),
             self.targetLanguages(),
             self.addonConf["targetLanguage"],
+            describeKept=self.describeKeptLanguage,
+            onHintChanged=self.updateLayout,
         )
 
         self.swapGroup = groups[SWAP_GROUP][0]
@@ -163,6 +191,8 @@ class InstantTranslateSettingsPanel(SettingsPanel):
             _("Language for swapping:"),
             self.targetLanguages(),
             self.addonConf["swapLanguage"],
+            describeKept=self.describeKeptLanguage,
+            onHintChanged=self.updateLayout,
         )
 
         outputModes = [mode for mode, label in OUTPUT_MODES]
@@ -185,6 +215,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
             )
             checkbox.SetValue(self.addonConf[key])
             self.checkboxes[key] = checkbox
+        self.addServiceSections(helper)
 
         buttons = gui.guiHelper.ButtonHelper(wx.HORIZONTAL)
         # Translators: A button in addon settings dialog, opening the language pairs dialog.
@@ -195,6 +226,66 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         self.donateBtn.Bind(wx.EVT_BUTTON, self.onDonate)
         helper.addItem(buttons)
         self.updateSwapControls()
+        self.updateServiceSections()
+
+    def addServiceSections(self, helper):
+        self.serviceSections = {}
+        for providerId, provider in PROVIDERS.items():
+            if not provider.settings:
+                continue
+            groupSizer, groupHelper = addGroup(
+                self,
+                helper,
+                # Translators: A group of settings in addon settings dialog, holding the settings
+                # of one translation service. {provider} is the name of the service.
+                _("{provider} settings").format(provider=provider.providerName),
+            )
+            section = self.addonConf[providerId]
+            controls = {
+                option.key: addServiceOption(
+                    groupSizer.GetStaticBox(), groupHelper, option, section[option.key]
+                )
+                for option in provider.settings
+            }
+            self.serviceSections[providerId] = (groupSizer, controls)
+
+    def updateServiceSections(self):
+        changed = False
+        for providerId, (groupSizer, controls) in self.serviceSections.items():
+            shown = providerId == self.provider
+            if groupSizer.GetStaticBox().IsShown() == shown:
+                continue
+            groupSizer.GetStaticBox().Show(shown)
+            groupSizer.ShowItems(shown)
+            changed = True
+        if changed:
+            updatePanelLayout(self)
+
+    def selectProvider(self, providerId):
+        self._providerChoice.SetSelection(list(PROVIDERS).index(providerId))
+        self.onProviderSelect(None)
+
+    def invalidServiceOption(self):
+        for providerId, (groupSizer, controls) in self.serviceSections.items():
+            for option in PROVIDERS[providerId].settings:
+                if option.validate is None:
+                    continue
+                control = controls[option.key]
+                message = option.validate(serviceOptionValue(option, control))
+                if message is not None:
+                    return providerId, control, message
+        return None
+
+    def isValid(self):
+        invalid = self.invalidServiceOption()
+        if invalid is None:
+            return True
+        providerId, control, message = invalid
+        self.selectProvider(providerId)
+        # Translators: title of the message box telling that a setting is invalid.
+        gui.messageBox(message, _("Invalid setting"), wx.OK | wx.ICON_ERROR, self)
+        control.SetFocus()
+        return False
 
     def sourceLanguages(self):
         return withRecentFirst(self.sourceLangs, self.recentSources)
@@ -203,7 +294,27 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         return withRecentFirst(self.targetLangs, self.recentTargets)
 
     def pairLanguages(self):
-        return self.sourceLanguages(), self.targetLanguages()
+        sources, targets = allServiceLanguages()
+        return (
+            withRecentFirst(sources, self.recentSources),
+            withRecentFirst(targets, self.recentTargets),
+        )
+
+    def describeKeptLanguage(self, code):
+        return (
+            # Translators: shown under a language list of the settings, when the language chosen
+            # before is not supported by the selected service. {language} is the name of that
+            # language, {provider} the name of the service.
+            _(
+                "{language} is kept for other services; {provider} does not support it"
+            ).format(
+                language=getLanguageName(code),
+                provider=getProvider(self.provider).providerName,
+            )
+        )
+
+    def updateLayout(self):
+        updatePanelLayout(self)
 
     def rememberPair(self, pair):
         self.recentSources = remember(self.recentSources, [pair.langFrom])
@@ -235,9 +346,7 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         self.targetChoice.setLanguages(self.targetLanguages())
         self.swapChoice.setLanguages(self.targetLanguages())
         self.updateSwapControls()
-
-    def onSourceSelect(self, event):
-        self.updateSwapControls()
+        self.updateServiceSections()
 
     def updateSwapControls(self):
         isAuto = self.sourceChoice.code == AUTO
@@ -265,6 +374,10 @@ class InstantTranslateSettingsPanel(SettingsPanel):
         if self.sourceChoice.code == AUTO:
             targets.append(self.swapChoice.code)
         self.addonConf["recentTargetLanguages"] = remember(self.recentTargets, targets)
+        for providerId, (groupSizer, controls) in self.serviceSections.items():
+            section = self.addonConf[providerId]
+            for option in PROVIDERS[providerId].settings:
+                section[option.key] = serviceOptionValue(option, controls[option.key])
 
 
 class LanguagePairsDialog(wx.Dialog):
