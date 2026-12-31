@@ -5,12 +5,12 @@
  },
  "dlls": {
   "x64": {
-   "sha256": "870510db6b9a16bfdfb7bc335984950e09dc5ea88979c19afb0adb1e71a68bec",
-   "size": 949760
+   "sha256": "f322cd4747388899a3b1dd017788c5a2399a8832b04b6c84185a41f44c703dc5",
+   "size": 951296
   },
   "x86": {
-   "sha256": "012eb7e063da8aa05e46a2cbb6852d18f847432b435e02f9a538b655b6673cf3",
-   "size": 816640
+   "sha256": "5a3cde3ba6c60dfecca1059350a904c1142acb5cc03ffd312e5a78217c48f75b",
+   "size": 817664
   }
  },
  "languages": [
@@ -1640,7 +1640,7 @@
   }
  },
  "tinytranslate": {
-  "commit": "fc64d2c20c39c0aa1e4702992032f03afe0b7ecc",
+  "commit": "a4b05d3ac70cc906965ee390eb85c436bd770854",
   "version": "0.2.0"
  }
 }
