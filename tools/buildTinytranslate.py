@@ -16,6 +16,7 @@ TARGETS = {"x86": "i686-pc-windows-msvc", "x64": "x86_64-pc-windows-msvc"}
 DLL_NAME = "tinytranslate.dll"
 DETECTOR = "detect.ttpack.gz"
 DYNAMIC_CRT_MARKERS = (b"VCRUNTIME140", b"api-ms-win-crt-")
+VERSION_INFO_MARKER = "VS_VERSION_INFO".encode("utf-16-le")
 REQUIRED_EXPORTS = (
     b"tinytranslate_translate_ex",
     b"tinytranslate_cancel_new",
@@ -85,6 +86,8 @@ def checkDll(path):
     missing = [name.decode() for name in REQUIRED_EXPORTS if name not in data]
     if missing:
         raise BuildError(f"{path} lacks exports: {', '.join(missing)}")
+    if VERSION_INFO_MARKER not in data:
+        raise BuildError(f"{path} has no version information")
 
 
 def sha256(path):
