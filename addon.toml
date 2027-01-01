@@ -14,7 +14,7 @@ summary = "Instant Translate"
 description = "Translates the selection, the clipboard, the navigator object, the review cursor or speech with Google Translate, DeepL, Yandex Translate, MyMemory, or locally on the computer with tinytranslate."
 
 # version
-version = "6.0.2"
+version = "6.0.3"
 # Author(s)
 author = "Alexy Sadovoy aka Lex <lex@progger.su>, ruslan <ru2020slan@yandex.ru>, beqa <beqaprogger@gmail.com>, Mesar Hameed <mhameed@src.gnome.org>, Alberto Buffolino <a.buffolino@gmail.com>, and other NVDA contributors"
 # URL for the add-on documentation support
