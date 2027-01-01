@@ -100,7 +100,9 @@ def main():
     parser.add_argument(
         "--models", required=True, help="folder of the .ttpack.gz files"
     )
-    parser.add_argument("--dll", help="tinytranslate.dll; the add-on's own by default")
+    parser.add_argument(
+        "--dll", help="the tinytranslate library; the add-on's own by default"
+    )
     parser.add_argument(
         "--cache", default=os.path.join(tempfile.gettempdir(), "tinytranslateBenchmark")
     )
@@ -119,7 +121,7 @@ def main():
     os.makedirs(args.cache, exist_ok=True)
     library = binding.Library.load(args.dll)
     print(
-        f"tinytranslate {library.version()}, {binding.architecture()}, {args.threads} threads"
+        f"tinytranslate {library.version()}, {binding.platformTag()}, {args.threads} threads"
     )
     core, seconds = timed(
         library.loadCore, unpacked(args.models, args.cache, "core.ttpack")

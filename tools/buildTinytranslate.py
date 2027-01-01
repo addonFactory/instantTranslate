@@ -12,8 +12,21 @@ OUTPUT = os.path.join(
     ROOT, "addon", "globalPlugins", "instantTranslate", "tinytranslate"
 )
 MODELS_URL = "https://raw.githubusercontent.com/dkaraush/tinytranslate/{commit}/models/"
-TARGETS = {"x86": "i686-pc-windows-msvc", "x64": "x86_64-pc-windows-msvc"}
-DLL_NAME = "tinytranslate.dll"
+LIBRARY_NAME = "tinytranslate"
+LIBRARY_PREFIXES = {"win": "", "linux": "lib"}
+LIBRARY_SUFFIXES = {"win": ".dll", "linux": ".so"}
+TARGETS = {
+    "win": {
+        "x86": "i686-pc-windows-msvc",
+        "x64": "x86_64-pc-windows-msvc",
+        "arm64": "aarch64-pc-windows-msvc",
+    },
+    "linux": {
+        "x64": "x86_64-unknown-linux-gnu",
+        "arm64": "aarch64-unknown-linux-gnu",
+    },
+}
+LINKERS = {"aarch64-unknown-linux-gnu": "aarch64-linux-gnu-gcc"}
 DETECTOR = "detect.ttpack.gz"
 DYNAMIC_CRT_MARKERS = (b"VCRUNTIME140", b"api-ms-win-crt-")
 VERSION_INFO_MARKER = "VS_VERSION_INFO".encode("utf-16-le")
@@ -43,20 +56,32 @@ def windowsPath(path):
     return run(["wslpath", "-w", path], cwd=None)
 
 
-def cargoCommand():
-    cargo = "cargo" if sys.platform == "win32" else "cargo.exe"
-    if shutil.which(cargo) is None:
-        raise BuildError(
-            f"{cargo} is not on PATH; install Rust with the MSVC toolchain on Windows"
-        )
-    return cargo
+def libraryFileName(system):
+    return f"{LIBRARY_PREFIXES[system]}{LIBRARY_NAME}{LIBRARY_SUFFIXES[system]}"
 
 
-def buildDll(tinytranslate, arch):
-    target = TARGETS[arch]
+def requireTool(name, hint):
+    if shutil.which(name) is None:
+        raise BuildError(f"{name} is not on PATH; {hint}")
+    return name
+
+
+def buildLibrary(tinytranslate, system, architecture):
+    target = TARGETS[system][architecture]
+    print(f"Building {system}/{architecture} ({target})")
+    if system == "win":
+        return buildWindowsLibrary(tinytranslate, target)
+    return buildLinuxLibrary(tinytranslate, target)
+
+
+def buildWindowsLibrary(tinytranslate, target):
+    cargo = requireTool(
+        "cargo" if sys.platform == "win32" else "cargo.exe",
+        "install Rust with the MSVC toolchain on Windows",
+    )
     crateDir = windowsPath(tinytranslate)
     command = [
-        cargoCommand(),
+        cargo,
         "build",
         "--release",
         "--features",
@@ -70,22 +95,53 @@ def buildDll(tinytranslate, arch):
         "--config",
         f'target.{target}.rustflags=["-C", "target-feature=+crt-static"]',
     ]
-    print(f"Building {arch} ({target})")
     run(command, cwd=tinytranslate)
-    return os.path.join(tinytranslate, "target", "nvda", target, "release", DLL_NAME)
+    return os.path.join(
+        tinytranslate, "target", "nvda", target, "release", libraryFileName("win")
+    )
 
 
-def checkDll(path):
-    with open(path, "rb") as dll:
-        data = dll.read()
+def buildLinuxLibrary(tinytranslate, target):
+    if sys.platform != "linux":
+        raise BuildError(f"{target} must be built on Linux or WSL")
+    targetDir = os.path.join(tinytranslate, "target", "nvda-linux")
+    command = [
+        requireTool("cargo", "install Rust with rustup"),
+        "build",
+        "--release",
+        "--features",
+        "c-api",
+        "--target",
+        target,
+        "--manifest-path",
+        os.path.join(tinytranslate, "Cargo.toml"),
+        "--target-dir",
+        targetDir,
+    ]
+    linker = LINKERS.get(target)
+    if linker is not None:
+        requireTool(linker, f"install the cross compiler for {target}")
+        command += ["--config", f'target.{target}.linker="{linker}"']
+    run(command, cwd=tinytranslate)
+    return os.path.join(targetDir, target, "release", libraryFileName("linux"))
+
+
+def checkLibrary(path, system):
+    with open(path, "rb") as library:
+        data = library.read()
+    missing = [name.decode() for name in REQUIRED_EXPORTS if name not in data]
+    if missing:
+        raise BuildError(f"{path} lacks exports: {', '.join(missing)}")
+    if system == "win":
+        checkDll(path, data)
+
+
+def checkDll(path, data):
     linked = [marker.decode() for marker in DYNAMIC_CRT_MARKERS if marker in data]
     if linked:
         raise BuildError(
             f"{path} links the C runtime dynamically ({', '.join(linked)})"
         )
-    missing = [name.decode() for name in REQUIRED_EXPORTS if name not in data]
-    if missing:
-        raise BuildError(f"{path} lacks exports: {', '.join(missing)}")
     if VERSION_INFO_MARKER not in data:
         raise BuildError(f"{path} has no version information")
 
@@ -152,7 +208,7 @@ def languagePacks(models):
     return languages
 
 
-def makePin(tinytranslate, commit, dlls):
+def makePin(tinytranslate, commit, libraries):
     modelsDir = os.path.join(tinytranslate, "models")
     with open(os.path.join(modelsDir, "models.json"), encoding="utf-8") as file:
         models = json.load(file)
@@ -171,7 +227,12 @@ def makePin(tinytranslate, commit, dlls):
             "version": version,
             "commit": run(["git", "rev-parse", "HEAD"], cwd=tinytranslate),
         },
-        "dlls": {arch: fileInfo(path) for arch, path in dlls.items()},
+        "libraries": {
+            system: {
+                architecture: fileInfo(path) for architecture, path in paths.items()
+            }
+            for system, paths in libraries.items()
+        },
         "detector": fileInfo(os.path.join(modelsDir, DETECTOR)),
         "modelsUrl": MODELS_URL.format(commit=commit),
         "packs": {
@@ -182,10 +243,12 @@ def makePin(tinytranslate, commit, dlls):
     }
 
 
-def install(tinytranslate, dlls):
-    for arch, path in dlls.items():
-        os.makedirs(os.path.join(OUTPUT, arch), exist_ok=True)
-        shutil.copyfile(path, os.path.join(OUTPUT, arch, DLL_NAME))
+def install(tinytranslate, libraries):
+    for system, paths in libraries.items():
+        for architecture, path in paths.items():
+            folder = os.path.join(OUTPUT, system, architecture)
+            os.makedirs(folder, exist_ok=True)
+            shutil.copyfile(path, os.path.join(folder, libraryFileName(system)))
     shutil.copyfile(
         os.path.join(tinytranslate, "models", DETECTOR), os.path.join(OUTPUT, DETECTOR)
     )
@@ -193,7 +256,7 @@ def install(tinytranslate, dlls):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Builds the tinytranslate DLLs for NVDA and pins the language packs the add-on downloads."
+        description="Builds the tinytranslate libraries for NVDA and pins the language packs the add-on downloads."
     )
     parser.add_argument(
         "--tinytranslate", default=os.path.dirname(ROOT), help="tinytranslate checkout"
@@ -211,11 +274,18 @@ def main():
                 f"models/{DETECTOR} is missing; build it first (see the tinytranslate README)"
             )
         commit = modelsCommit(tinytranslate, args.models_ref)
-        dlls = {arch: buildDll(tinytranslate, arch) for arch in TARGETS}
-        for path in dlls.values():
-            checkDll(path)
-        install(tinytranslate, dlls)
-        pin = makePin(tinytranslate, commit, dlls)
+        libraries = {
+            system: {
+                architecture: buildLibrary(tinytranslate, system, architecture)
+                for architecture in targets
+            }
+            for system, targets in TARGETS.items()
+        }
+        for system, paths in libraries.items():
+            for path in paths.values():
+                checkLibrary(path, system)
+        install(tinytranslate, libraries)
+        pin = makePin(tinytranslate, commit, libraries)
     except BuildError as error:
         sys.exit(str(error))
     with open(
@@ -223,8 +293,9 @@ def main():
     ) as file:
         json.dump(pin, file, indent=1, sort_keys=True)
         file.write("\n")
-    for arch, info in pin["dlls"].items():
-        print(f"{arch}: {info['size']} bytes")
+    for system, files in pin["libraries"].items():
+        for architecture, info in files.items():
+            print(f"{system}/{architecture}: {info['size']} bytes")
     print(f"Pinned {len(pin['packs'])} packs at {commit[:12]} into {OUTPUT}")
 
 

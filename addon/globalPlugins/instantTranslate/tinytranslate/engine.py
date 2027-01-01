@@ -12,12 +12,12 @@ from time import perf_counter
 
 from logHandler import log
 
-from .binding import PACKAGE_DIR, TinytranslateError, architecture
+from .binding import PACKAGE_DIR, TinytranslateError, is64Bit
 from .packs import CORE
 
 DETECTOR_PATH = os.path.join(PACKAGE_DIR, "detect.ttpack.gz")
 MAX_DETECTIONS = 3
-MAX_PAIRS = {"x64": 2, "x86": 1}
+MAX_PAIRS = 2 if is64Bit() else 1
 
 
 def automaticThreads():
@@ -56,7 +56,7 @@ class Engine:
         library = self.library
         if self._core is None:
             self._core = library.loadCore(self.store.path(CORE))
-        while len(self._pairs) >= MAX_PAIRS[architecture()]:
+        while len(self._pairs) >= MAX_PAIRS:
             library.freeTranslator(self._pairs.popitem(last=False)[1])
         started = perf_counter()
         handle = library.loadTranslator(

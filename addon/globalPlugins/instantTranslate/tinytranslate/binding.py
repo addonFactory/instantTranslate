@@ -6,9 +6,21 @@
 
 import ctypes
 import os
+import platform
+import sys
+import sysconfig
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
-DLL_NAME = "tinytranslate.dll"
+LIBRARY_NAME = "tinytranslate"
+LIBRARY_PREFIXES = {"win": "", "linux": "lib"}
+LIBRARY_SUFFIXES = {"win": ".dll", "linux": ".so"}
+PLATFORMS = {
+    "win32": ("win", "x86"),
+    "win-amd64": ("win", "x64"),
+    "win-arm64": ("win", "arm64"),
+    "linux-x86_64-64bit": ("linux", "x64"),
+    "linux-aarch64-64bit": ("linux", "arm64"),
+}
 ERROR_BUFFER_SIZE = 512
 LANGUAGE_CODE_SIZE = 16
 
@@ -24,12 +36,27 @@ class Detection(ctypes.Structure):
     ]
 
 
-def architecture():
-    return "x64" if ctypes.sizeof(ctypes.c_void_p) == 8 else "x86"
+def is64Bit():
+    return ctypes.sizeof(ctypes.c_void_p) == 8
 
 
-def dllPath():
-    return os.path.join(PACKAGE_DIR, architecture(), DLL_NAME)
+def platformTag():
+    if sys.platform == "win32":
+        return sysconfig.get_platform()
+    bits = 64 if is64Bit() else 32
+    return f"{sys.platform}-{platform.machine().lower()}-{bits}bit"
+
+
+def libraryFileName(system):
+    return f"{LIBRARY_PREFIXES[system]}{LIBRARY_NAME}{LIBRARY_SUFFIXES[system]}"
+
+
+def libraryPath():
+    tag = platformTag()
+    if tag not in PLATFORMS:
+        raise TinytranslateError(f"no tinytranslate library for {tag}")
+    system, architecture = PLATFORMS[tag]
+    return os.path.join(PACKAGE_DIR, system, architecture, libraryFileName(system))
 
 
 HANDLE = ctypes.c_void_p
@@ -92,7 +119,7 @@ class Library:
 
     @classmethod
     def load(cls, path=None):
-        path = path or dllPath()
+        path = path or libraryPath()
         try:
             dll = ctypes.CDLL(path)
         except OSError as error:

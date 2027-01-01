@@ -3,16 +3,6 @@
   "sha256": "a325f418e85c1bb4b87d592a3e4506e9130ff8125eb8b07c7194cf8edf3e1ed9",
   "size": 1432202
  },
- "dlls": {
-  "x64": {
-   "sha256": "f322cd4747388899a3b1dd017788c5a2399a8832b04b6c84185a41f44c703dc5",
-   "size": 951296
-  },
-  "x86": {
-   "sha256": "5a3cde3ba6c60dfecca1059350a904c1142acb5cc03ffd312e5a78217c48f75b",
-   "size": 817664
-  }
- },
  "languages": [
   [
    "en",
@@ -401,6 +391,32 @@
    "ne-NP"
   ]
  ],
+ "libraries": {
+  "linux": {
+   "arm64": {
+    "sha256": "1cae257e1e8e1b49660a56b2df5abd8e8d1d8b33fbe37ca7ad0c49eab49ca3f9",
+    "size": 1053424
+   },
+   "x64": {
+    "sha256": "c3567022593c2660e1429538dfa1102478278d5d95a568028b59b6c55132d454",
+    "size": 1101896
+   }
+  },
+  "win": {
+   "arm64": {
+    "sha256": "0d664a40cd813e01b139fa0ed0fe33b1aca38abdd86aea86a540cf1152252eb3",
+    "size": 903168
+   },
+   "x64": {
+    "sha256": "f322cd4747388899a3b1dd017788c5a2399a8832b04b6c84185a41f44c703dc5",
+    "size": 951296
+   },
+   "x86": {
+    "sha256": "5a3cde3ba6c60dfecca1059350a904c1142acb5cc03ffd312e5a78217c48f75b",
+    "size": 817664
+   }
+  }
+ },
  "modelsUrl": "https://raw.githubusercontent.com/dkaraush/tinytranslate/9a4e9d2dc551d9623b1beb0f5433d455e284e927/models/",
  "packs": {
   "af.ttpack": {
